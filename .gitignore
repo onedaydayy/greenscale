@@ -1,0 +1,5 @@
+# Local artifacts (kubeconfigs, editor settings, envs)
+k3s-kubeconfig.yaml
+*.kubeconfig
+.idea/
+.venv/

@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package decisionengine;
+
+// The DecisionEngine service decides optimal node placement for incoming pods.
+service DecisionEngine {
+  rpc GetOptimalNode (PodPlacementRequest) returns (NodePlacementResponse);
+}
+
+message PodPlacementRequest {
+  string namespace = 1;
+  string pod_name = 2;
+  // Arbitrary labels that may influence placement decisions.
+  map<string, string> labels = 3;
+  // Resource requests like cpu, memory, gpu, etc.
+  map<string, string> resource_requests = 4;
+}
+
+message NodePlacementResponse {
+  string node_name = 1;
+  string reason = 2;
+}
+
