@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package consolidationengine;
+
+// The ConsolidationEngine service triggers asynchronous consolidation actions
+// such as pod migrations and node power-downs.
+service ConsolidationEngine {
+  rpc TriggerConsolidation (ConsolidationRequest) returns (ConsolidationStatus);
+}
+
+message ConsolidationRequest {
+  bool dry_run = 1;
+}
+
+message ConsolidationStatus {
+  bool success = 1;
+  string message = 2;
+  repeated string affected_nodes = 3;
+}
+

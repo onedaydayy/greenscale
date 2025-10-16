@@ -1,0 +1,228 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: greenscale
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decision-engine
+  namespace: greenscale
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: decision-engine }
+  template:
+    metadata:
+      labels: { app: decision-engine }
+    spec:
+      containers:
+        - name: decision-engine
+          image: greenscale/decision-engine:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 50051
+            - containerPort: 9000
+          env:
+            - name: SUSTAINABILITY_SIGNALS_ADDR
+              value: "sustainability-signals.greenscale.svc.cluster.local:50053"
+            - name: DEFAULT_LOCATION
+              value: "local"
+            - name: DEFAULT_ZONE
+              value: "z0"
+            - name: METRICS_PORT
+              value: "9000"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: decision-engine
+  namespace: greenscale
+  labels:
+    app: decision-engine
+spec:
+  selector: { app: decision-engine }
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: 50051
+    - name: metrics
+      port: 9000
+      targetPort: 9000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: consolidation-engine
+  namespace: greenscale
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: consolidation-engine }
+  template:
+    metadata:
+      labels: { app: consolidation-engine }
+    spec:
+      containers:
+        - name: consolidation-engine
+          image: greenscale/consolidation-engine:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: PORT
+              value: "50052"
+            - name: SUSTAINABILITY_SIGNALS_ADDR
+              value: "sustainability-signals.greenscale.svc.cluster.local:50053"
+            - name: DEFAULT_LOCATION
+              value: "local"
+            - name: DEFAULT_ZONE
+              value: "z0"
+            - name: METRICS_PORT
+              value: "9000"
+          ports:
+            - containerPort: 50052
+            - containerPort: 9000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: consolidation-engine
+  namespace: greenscale
+  labels:
+    app: consolidation-engine
+spec:
+  selector: { app: consolidation-engine }
+  ports:
+    - name: grpc
+      port: 50052
+      targetPort: 50052
+    - name: metrics
+      port: 9000
+      targetPort: 9000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sustainability-signals
+  namespace: greenscale
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: sustainability-signals }
+  template:
+    metadata:
+      labels: { app: sustainability-signals }
+    spec:
+      containers:
+        - name: sustainability-signals
+          image: greenscale/sustainability-signals:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: PORT
+              value: "50053"
+            - name: METRICS_PORT
+              value: "9000"
+          ports:
+            - containerPort: 50053
+            - containerPort: 9000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sustainability-signals
+  namespace: greenscale
+  labels:
+    app: sustainability-signals
+spec:
+  selector: { app: sustainability-signals }
+  ports:
+    - name: grpc
+      port: 50053
+      targetPort: 50053
+    - name: metrics
+      port: 9000
+      targetPort: 9000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: power-management-service
+  namespace: greenscale
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: power-management-service }
+  template:
+    metadata:
+      labels: { app: power-management-service }
+    spec:
+      containers:
+        - name: power-management-service
+          image: greenscale/power-management-service:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: power-management-service
+  namespace: greenscale
+  labels:
+    app: power-management-service
+spec:
+  selector: { app: power-management-service }
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+    - name: metrics
+      port: 9000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: greenscale-controller
+  namespace: greenscale
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: greenscale-controller }
+  template:
+    metadata:
+      labels: { app: greenscale-controller }
+    spec:
+      serviceAccountName: greenscale-controller
+      containers:
+        - name: controller
+          image: greenscale/controller:dev
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: greenscale-controller
+  namespace: greenscale
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: greenscale-controller
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: greenscale-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: greenscale-controller
+subjects:
+  - kind: ServiceAccount
+    name: greenscale-controller
+    namespace: greenscale

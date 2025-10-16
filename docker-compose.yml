@@ -1,0 +1,63 @@
+version: "3.9"
+
+services:
+  decision_engine:
+    build:
+      context: ./pkg/decision_engine
+    image: greenscale/decision-engine:dev
+    container_name: decision_engine
+    environment:
+      - PORT=50051
+      - SUSTAINABILITY_SIGNALS_ADDR=sustainability_signals:50053
+      - DEFAULT_LOCATION=local
+      - DEFAULT_ZONE=z0
+      - METRICS_PORT=9000
+    ports:
+      - "50051:50051"
+    networks:
+      - greenscale
+
+  consolidation_engine:
+    build:
+      context: ./pkg/consolidation_engine
+    image: greenscale/consolidation-engine:dev
+    container_name: consolidation_engine
+    environment:
+      - PORT=50052
+      - SUSTAINABILITY_SIGNALS_ADDR=sustainability_signals:50053
+      - DEFAULT_LOCATION=local
+      - DEFAULT_ZONE=z0
+      - METRICS_PORT=9000
+    ports:
+      - "50052:50052"
+    networks:
+      - greenscale
+
+  sustainability_signals:
+    build:
+      context: ./pkg/sustainability_signals
+    image: greenscale/sustainability-signals:dev
+    container_name: sustainability_signals
+    environment:
+      - PORT=50053
+      - METRICS_PORT=9000
+    ports:
+      - "50053:50053"
+    networks:
+      - greenscale
+
+  power_management_service:
+    build:
+      context: ./pkg/power_management_service
+    image: greenscale/power-management-service:dev
+    container_name: power_management_service
+    environment:
+      - PORT=8000
+    ports:
+      - "8000:8000"
+    networks:
+      - greenscale
+
+networks:
+  greenscale:
+    driver: bridge
