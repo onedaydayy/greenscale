@@ -1,51 +1,12 @@
 import os
-from pathlib import Path
 from concurrent import futures
 import logging
-import sys
 
 import grpc
-
-
-def _compile_proto_if_needed():
-    try:
-        import consolidation_engine_pb2  # noqa: F401
-        import consolidation_engine_pb2_grpc  # noqa: F401
-    except Exception:
-        from grpc_tools import protoc
-        protoc.main([
-            "",
-            "-I.",
-            "--python_out=.",
-            "--grpc_python_out=.",
-            "consolidation_engine.proto",
-        ])
-
-
-def _compile_signals_proto_if_needed():
-    third_party_dir = Path(__file__).parent / "third_party" / "sustainability_signals"
-    third_party_dir.mkdir(parents=True, exist_ok=True)
-    sys.path.insert(0, str(third_party_dir.resolve()))
-    try:
-        import signals_pb2  # noqa: F401
-        import signals_pb2_grpc  # noqa: F401
-    except Exception:
-        from grpc_tools import protoc
-        protoc.main([
-            "",
-            f"-I{third_party_dir}",
-            f"--python_out={third_party_dir}",
-            f"--grpc_python_out={third_party_dir}",
-            str(third_party_dir / "signals.proto"),
-        ])
-
-
-_compile_proto_if_needed()
-_compile_signals_proto_if_needed()
-import consolidation_engine_pb2 as pb2  # noqa: E402
-import consolidation_engine_pb2_grpc as pb2_grpc  # noqa: E402
-from signals_pb2 import LocationRequest, ZoneRequest  # type: ignore # noqa: E402
-import signals_pb2_grpc as signals_pb2_grpc  # type: ignore # noqa: E402
+import consolidation_engine_pb2 as pb2
+import consolidation_engine_pb2_grpc as pb2_grpc
+from signals_pb2 import LocationRequest, ZoneRequest  # type: ignore
+import signals_pb2_grpc as signals_pb2_grpc  # type: ignore
 from prometheus_client import Counter, Histogram, Gauge, start_http_server
 import requests
 

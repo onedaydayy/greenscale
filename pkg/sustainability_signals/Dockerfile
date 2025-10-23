@@ -1,17 +1,26 @@
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
+# Install dependencies including grpcio-tools for proto compilation
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir --prefix=/install -r requirements.txt
+    pip install --no-cache-dir -r requirements.txt
 
-COPY . .
-RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. signals.proto || true
+# Copy proto file and compile it at build time
+COPY signals.proto ./
+RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. signals.proto
 
 FROM python:3.11-slim
 WORKDIR /app
-COPY --from=builder /install /usr/local
-COPY . .
+# Install runtime dependencies (same as builder but in final image)
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
+
+# Copy compiled proto files from builder
+COPY --from=builder /app/signals_pb2.py /app/signals_pb2_grpc.py ./
+# Copy application code
+COPY server.py ./
 
 EXPOSE 50051
 CMD ["python", "server.py"]

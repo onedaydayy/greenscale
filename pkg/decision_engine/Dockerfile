@@ -1,22 +1,27 @@
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
+# Install dependencies including grpcio-tools for proto compilation
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir --prefix=/install -r requirements.txt
+    pip install --no-cache-dir -r requirements.txt
 
-# Optionally compile the protobufs during build (runtime fallback also exists).
-COPY . .
-RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. decision_engine.proto || true \
- && python -m grpc_tools.protoc -I./third_party/sustainability_signals \
-    --python_out=./third_party/sustainability_signals \
-    --grpc_python_out=./third_party/sustainability_signals \
-    ./third_party/sustainability_signals/signals.proto || true
+# Copy proto files and compile them at build time
+COPY decision_engine.proto signals.proto ./
+RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. decision_engine.proto && \
+    python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. signals.proto
 
 FROM python:3.11-slim
 WORKDIR /app
-COPY --from=builder /install /usr/local
-COPY . .
+# Install runtime dependencies (same as builder but in final image)
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
+
+# Copy compiled proto files from builder
+COPY --from=builder /app/*_pb2.py /app/*_pb2_grpc.py ./
+# Copy application code
+COPY server.py ./
 
 EXPOSE 50051
 CMD ["python", "server.py"]

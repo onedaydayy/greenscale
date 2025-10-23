@@ -4,26 +4,8 @@ import logging
 
 import grpc
 from prometheus_client import Counter, Histogram, start_http_server
-
-
-def _compile_proto_if_needed():
-    try:
-        import signals_pb2  # noqa: F401
-        import signals_pb2_grpc  # noqa: F401
-    except Exception:
-        from grpc_tools import protoc
-        protoc.main([
-            "",
-            "-I.",
-            "--python_out=.",
-            "--grpc_python_out=.",
-            "signals.proto",
-        ])
-
-
-_compile_proto_if_needed()
-import signals_pb2 as pb2  # noqa: E402
-import signals_pb2_grpc as pb2_grpc  # noqa: E402
+import signals_pb2 as pb2
+import signals_pb2_grpc as pb2_grpc
 
 
 class SustainabilitySignalsServicer(pb2_grpc.SustainabilitySignalsServicer):
