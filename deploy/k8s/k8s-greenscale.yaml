@@ -162,6 +162,15 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
+          env:
+            - name: PORT
+              value: "8000"
+            - name: ETCD_ENDPOINTS
+              value: "etcd.datastore.svc.cluster.local:2379"
+            - name: SIMULATE_BOOT_TIME
+              value: "30"
+            - name: SIMULATE_SHUTDOWN_TIME
+              value: "10"
 ---
 apiVersion: v1
 kind: Service

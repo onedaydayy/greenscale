@@ -1,3 +1,7 @@
 fastapi
 uvicorn
 prometheus-client
+etcd3
+kubernetes
+pydantic
+protobuf==3.20.3
