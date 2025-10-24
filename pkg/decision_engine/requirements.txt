@@ -4,4 +4,4 @@ prometheus-client
 requests
 etcd3
 numpy
-protobuf>=4.21.0,<7.0.0
+protobuf==3.20.3
