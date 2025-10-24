@@ -100,6 +100,16 @@ spec:
       port: 9000
       targetPort: 9000
 ---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sustainability-signals-secrets
+  namespace: greenscale
+type: Opaque
+stringData:
+  watttime-username: "YOUR_OWN"
+  watttime-password: "YOUR_OWN"
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -122,6 +132,22 @@ spec:
               value: "50053"
             - name: METRICS_PORT
               value: "9000"
+            - name: ETCD_ENDPOINTS
+              value: "etcd.datastore.svc.cluster.local:2379"
+            - name: WATTTIME_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: sustainability-signals-secrets
+                  key: watttime-username
+            - name: WATTTIME_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sustainability-signals-secrets
+                  key: watttime-password
+            - name: CARBON_CACHE_TTL_SECONDS
+              value: "600"
+            - name: WATTTIME_REGION_CACHE_TTL
+              value: "86400"
           ports:
             - containerPort: 50053
             - containerPort: 9000

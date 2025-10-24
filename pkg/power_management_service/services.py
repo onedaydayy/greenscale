@@ -91,6 +91,8 @@ class NodeService:
             multipass_vm_name=registration.multipass_vm_name,
             ipmi_address=registration.ipmi_address,
             zone=registration.zone,
+            location=registration.location,
+            hvac_zone=registration.hvac_zone,
             hardware=registration.hardware,
         )
 
