@@ -90,26 +90,6 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
                 context.set_details(f"Invalid resource requirements: {e}")
                 return pb2.NodePlacementResponse()
 
-            # Fetch sustainability signals (for context and metrics)
-            carbon_intensity = None
-            thermal_data = None
-            location = os.getenv("DEFAULT_LOCATION", "local")
-            zone = os.getenv("DEFAULT_ZONE", "z0")
-
-            try:
-                stub = _get_signals_stub()
-                ci = stub.GetCarbonIntensity(LocationRequest(location=location))
-                th = stub.GetThermalData(ZoneRequest(zone=zone))
-                carbon_intensity = ci.grams_co2_per_kwh
-                GAUGE_CARBON.set(carbon_intensity)
-                GAUGE_TEMP.set(th.temperature_c)
-                logging.debug(
-                    f"Sustainability signals: {carbon_intensity} gCO2/kWh, "
-                    f"{th.temperature_c}C@{zone}"
-                )
-            except Exception as e:
-                logging.warning(f"Failed to fetch sustainability signals: {e}")
-
             # Fetch all candidate nodes
             try:
                 candidates = self.node_manager.get_all_candidates()
@@ -146,13 +126,72 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
                 )
                 return pb2.NodePlacementResponse()
 
-            # Select optimal node using cost function
+            # Fetch per-node sustainability signals for valid candidates
+            # Build maps of node_id -> thermal/carbon data for each unique location/hvac_zone
+            node_thermal_map = {}  # node_id -> temperature_c
+            node_carbon_map = {}   # node_id -> grams_co2_per_kwh
+
+            # Track unique locations and hvac_zones to minimize API calls
+            location_cache = {}  # location -> carbon_intensity
+            hvac_zone_cache = {}  # hvac_zone -> temperature_c
+
+            try:
+                stub = _get_signals_stub()
+
+                for node in valid_candidates:
+                    # Query carbon intensity for this node's location (with caching)
+                    if node.location not in location_cache:
+                        try:
+                            ci = stub.GetCarbonIntensity(LocationRequest(location=node.location))
+                            location_cache[node.location] = ci.grams_co2_per_kwh
+                            logging.debug(
+                                f"Carbon intensity for {node.location}: {ci.grams_co2_per_kwh} gCO2/kWh"
+                            )
+                        except Exception as e:
+                            logging.warning(f"Failed to fetch carbon intensity for {node.location}: {e}")
+                            location_cache[node.location] = None
+
+                    # Query thermal data for this node's HVAC zone (with caching)
+                    if node.hvac_zone not in hvac_zone_cache:
+                        try:
+                            th = stub.GetThermalData(ZoneRequest(zone=node.hvac_zone))
+                            hvac_zone_cache[node.hvac_zone] = th.temperature_c
+                            logging.debug(
+                                f"Thermal data for {node.hvac_zone}: {th.temperature_c}°C, "
+                                f"{th.humidity_percent}% humidity"
+                            )
+                        except Exception as e:
+                            logging.warning(f"Failed to fetch thermal data for {node.hvac_zone}: {e}")
+                            hvac_zone_cache[node.hvac_zone] = None
+
+                    # Map this node to its sustainability data
+                    node_carbon_map[node.node_id] = location_cache[node.location]
+                    node_thermal_map[node.node_id] = hvac_zone_cache[node.hvac_zone]
+
+                # Update Prometheus gauges with first valid node's data (for backward compatibility)
+                if valid_candidates:
+                    first_node = valid_candidates[0]
+                    if node_carbon_map.get(first_node.node_id):
+                        GAUGE_CARBON.set(node_carbon_map[first_node.node_id])
+                    if node_thermal_map.get(first_node.node_id):
+                        GAUGE_TEMP.set(node_thermal_map[first_node.node_id])
+
+                logging.info(
+                    f"Fetched sustainability signals for {len(location_cache)} locations "
+                    f"and {len(hvac_zone_cache)} HVAC zones"
+                )
+
+            except Exception as e:
+                logging.warning(f"Failed to fetch sustainability signals: {e}")
+                # Continue with empty maps - cost functions will use fallback values
+
+            # Select optimal node using cost function with per-node sustainability data
             optimal = select_optimal_node(
                 valid_candidates,
                 workload,
                 self.cost_weights,
-                thermal_data=thermal_data,
-                carbon_intensity=carbon_intensity,
+                node_thermal_data=node_thermal_map,
+                node_carbon_intensity=node_carbon_map,
             )
 
             if not optimal:
@@ -162,12 +201,15 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
                 context.set_details("Internal error in node selection")
                 return pb2.NodePlacementResponse()
 
-            # Build response with reason
+            # Build response with reason including sustainability data
+            node_carbon = node_carbon_map.get(optimal.node_id)
+            node_temp = node_thermal_map.get(optimal.node_id)
             reason = self._build_placement_reason(
                 optimal,
                 workload,
                 len(valid_candidates),
-                carbon_intensity,
+                node_carbon,
+                node_temp,
             )
 
             logging.info(f"Selected node: {optimal.node_id} ({reason})")
@@ -227,13 +269,18 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
         workload: WorkloadRequirements,
         num_candidates: int,
         carbon_intensity: float = None,
+        temperature_c: float = None,
     ) -> str:
         """Build human-readable reason for placement decision."""
         parts = [
             f"cost-optimal ({num_candidates} candidates)",
             f"state={node.power_state}",
             f"zone={node.zone}",
+            f"location={node.location}",
         ]
+
+        if temperature_c:
+            parts.append(f"temp={temperature_c:.1f}°C")
 
         if carbon_intensity:
             parts.append(f"carbon={carbon_intensity:.1f}gCO2/kWh")

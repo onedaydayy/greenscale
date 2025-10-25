@@ -1,7 +1,7 @@
-grpcio==1.53.0
-grpcio-tools==1.53.0
+grpcio==1.76.0
+grpcio-tools==1.76.0
 prometheus-client
 requests
 git+https://github.com/kragniz/python-etcd3.git@e58a899579ba416449c4e225b61f039457c8072a
 numpy
-protobuf==4.21.12
+protobuf>=6.33.0
