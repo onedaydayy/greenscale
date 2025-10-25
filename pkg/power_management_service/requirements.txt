@@ -4,4 +4,5 @@ prometheus-client
 git+https://github.com/kragniz/python-etcd3.git@e58a899579ba416449c4e225b61f039457c8072a
 kubernetes
 pydantic
-protobuf==3.20.3
+protobuf>=6.33.0
+
