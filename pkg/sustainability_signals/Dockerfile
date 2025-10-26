@@ -1,6 +1,8 @@
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
+# Install git for pip to clone from GitHub
+RUN apt-get update && apt-get install -y git && rm -rf /var/lib/apt/lists/*
 # Install dependencies including grpcio-tools for proto compilation
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --upgrade pip && \
@@ -12,6 +14,8 @@ RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. signals.p
 
 FROM python:3.11-slim
 WORKDIR /app
+# Install git for pip to clone from GitHub
+RUN apt-get update && apt-get install -y git && rm -rf /var/lib/apt/lists/*
 # Install runtime dependencies (same as builder but in final image)
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --upgrade pip && \
@@ -19,9 +23,9 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 # Copy compiled proto files from builder
 COPY --from=builder /app/signals_pb2.py /app/signals_pb2_grpc.py ./
-# Copy application code
-COPY server.py ./
+# Copy all application code
+COPY . .
 
-EXPOSE 50051
+EXPOSE 50053
 CMD ["python", "server.py"]
 

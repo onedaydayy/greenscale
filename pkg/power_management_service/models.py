@@ -20,6 +20,8 @@ class NodeMetadata(BaseModel):
     multipass_vm_name: str = Field(..., description="Multipass VM name")
     ipmi_address: Optional[str] = Field(None, description="IPMI/BMC address (optional)")
     zone: str = Field(..., description="Datacenter zone/location")
+    location: str = Field(..., description="Country code for carbon intensity (e.g., 'US', 'GB', 'SG')")
+    hvac_zone: str = Field(..., description="HVAC zone identifier (e.g., 'zone-1', 'datacenter-A-row-3')")
     hardware: HardwareSpecs
 
 
@@ -38,6 +40,8 @@ class NodeRegistration(BaseModel):
     multipass_vm_name: str
     ipmi_address: Optional[str] = None
     zone: str
+    location: str
+    hvac_zone: str
     hardware: HardwareSpecs
 
 
