@@ -1,16 +1,31 @@
 import os
-from concurrent import futures
 import logging
+import time
+import threading
+from concurrent import futures
+from typing import Dict, List, Optional, Tuple
+from datetime import datetime, timedelta
+import json
 
 import grpc
-import consolidation_engine_pb2 as pb2
-import consolidation_engine_pb2_grpc as pb2_grpc
-from signals_pb2 import LocationRequest, ZoneRequest  # type: ignore
-import signals_pb2_grpc as signals_pb2_grpc  # type: ignore
 from prometheus_client import Counter, Histogram, Gauge, start_http_server
 import requests
 
+import consolidation_engine_pb2 as pb2
+import consolidation_engine_pb2_grpc as pb2_grpc
+from signals_pb2 import LocationRequest, ZoneRequest  
+import signals_pb2_grpc as signals_pb2_grpc  
 
+# Optional: grpc_reflection for debugging with grpcurl
+try:
+    from grpc_reflection.v1alpha import reflection
+    REFLECTION_AVAILABLE = True
+except ImportError:
+    REFLECTION_AVAILABLE = False
+    print("Warning: grpc_reflection not available. Service will run without reflection support.")
+
+
+# === Utility: connect to sustainability signals ===
 def _get_signals_stub():
     addr = os.getenv(
         "SUSTAINABILITY_SIGNALS_ADDR",
@@ -20,23 +35,27 @@ def _get_signals_stub():
     return signals_pb2_grpc.SustainabilitySignalsStub(channel)
 
 
-# Prometheus client metrics
-RPC_REQUESTS = Counter("consolidation_engine_rpc_requests_total", "Total RPC requests", ["method"]) 
-RPC_ERRORS = Counter("consolidation_engine_rpc_errors_total", "Total RPC errors", ["method"]) 
-RPC_LATENCY = Histogram("consolidation_engine_rpc_latency_seconds", "RPC latency in seconds", ["method"]) 
-GAUGE_CARBON = Gauge("consolidation_engine_last_carbon_g_per_kwh", "Last observed carbon intensity (gCO2/kWh)")
-GAUGE_TEMP = Gauge("consolidation_engine_last_zone_temperature_c", "Last observed zone temperature (C)")
-GAUGE_CPU = Gauge("consolidation_engine_cluster_cpu_utilization_ratio", "Cluster CPU utilization (0-1)")
-GAUGE_MEM = Gauge("consolidation_engine_cluster_memory_utilization_ratio", "Cluster memory utilization (0-1)")
+# === Prometheus metrics ===
+RPC_REQUESTS = Counter("consolidation_engine_rpc_requests_total", "Total RPC requests", ["method"])
+RPC_LATENCY = Histogram("consolidation_engine_rpc_latency_seconds", "RPC latency", ["method"])
+CARBON_INTENSITY = Gauge("consolidation_engine_last_carbon_g_per_kwh", "Last observed carbon intensity")
+ZONE_TEMPERATURE = Gauge("consolidation_engine_last_zone_temperature_c", "Last zone temperature")
+CLUSTER_CPU = Gauge("consolidation_engine_cluster_cpu_utilization_ratio", "Cluster CPU utilization")
+CLUSTER_MEMORY = Gauge("consolidation_engine_cluster_memory_utilization_ratio", "Cluster memory utilization")
+CONSOLIDATIONS_EXECUTED = Counter("consolidation_engine_consolidations_total", "Total consolidations executed")
+ENERGY_SAVED_KWH = Counter("consolidation_engine_energy_saved_kwh", "Estimated energy saved")
+COST_SAVED_USD = Counter("consolidation_engine_cost_saved_usd", "Estimated cost saved")
 
 
 def _start_metrics_server():
+    """Start the Prometheus metrics HTTP server."""
     mport = int(os.getenv("METRICS_PORT", "9000"))
     start_http_server(mport)
     logging.info("ConsolidationEngine metrics server on :%d", mport)
 
 
 def _query_prometheus(promql: str) -> float | None:
+    """Query Prometheus for metrics."""
     base = os.getenv(
         "PROMETHEUS_BASE_URL",
         "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090",
@@ -53,63 +72,461 @@ def _query_prometheus(promql: str) -> float | None:
         return None
 
 
+def _get_node_metrics() -> Dict[str, Dict[str, float]]:
+    """Get per-node CPU and memory utilization."""
+    node_metrics = {}
+    
+    # Get node CPU utilization
+    cpu_query = 'instance:node_cpu_utilisation:rate1m'
+    cpu_data = _query_prometheus_multi(cpu_query)
+    
+    # Get node memory utilization
+    mem_query = 'instance:node_memory_utilisation:ratio'
+    mem_data = _query_prometheus_multi(mem_query)
+    
+    # Combine metrics by node
+    for item in cpu_data:
+        node = item.get('metric', {}).get('instance', '').split(':')[0]
+        if node:
+            if node not in node_metrics:
+                node_metrics[node] = {}
+            node_metrics[node]['cpu'] = float(item.get('value', [0, 0])[1])
+    
+    for item in mem_data:
+        node = item.get('metric', {}).get('instance', '').split(':')[0]
+        if node:
+            if node not in node_metrics:
+                node_metrics[node] = {}
+            node_metrics[node]['memory'] = float(item.get('value', [0, 0])[1])
+    
+    return node_metrics
+
+
+def _query_prometheus_multi(promql: str) -> List[Dict]:
+    """Query Prometheus for multi-value metrics."""
+    base = os.getenv(
+        "PROMETHEUS_BASE_URL",
+        "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090",
+    )
+    try:
+        r = requests.get(f"{base}/api/v1/query", params={"query": promql}, timeout=3)
+        r.raise_for_status()
+        return r.json()["data"]["result"]
+    except Exception as e:
+        logging.warning("Prometheus query failed: %s", e)
+        return []
+
+
+def _analyze_consolidation_opportunities(
+    node_metrics: Dict[str, Dict[str, float]], 
+    carbon_intensity: float, 
+    temperature: float
+) -> Tuple[List[str], List[str]]:
+    """Analyze which nodes should be consolidated."""
+    nodes_to_consolidate = []
+    target_nodes = []
+    
+    # Thresholds for consolidation decisions
+    LOW_UTILIZATION_THRESHOLD = float(os.getenv("LOW_UTILIZATION_THRESHOLD", "0.3"))  # 30%
+    MEDIUM_UTILIZATION_THRESHOLD = float(os.getenv("MEDIUM_UTILIZATION_THRESHOLD", "0.5"))  # 50%
+    HIGH_UTILIZATION_THRESHOLD = float(os.getenv("HIGH_UTILIZATION_THRESHOLD", "0.8"))  # 80%
+    HIGH_CARBON_THRESHOLD = float(os.getenv("HIGH_CARBON_THRESHOLD", "200"))  # gCO2/kWh
+    HIGH_TEMP_THRESHOLD = float(os.getenv("HIGH_TEMP_THRESHOLD", "28"))  # Celsius
+
+    # Cost configuration
+    ENERGY_COST_PER_KWH = float(os.getenv("ENERGY_COST_PER_KWH", "0.12"))  # USD per kWh
+    CARBON_CREDIT_PER_TON = float(os.getenv("CARBON_CREDIT_PER_TON", "50"))  # USD per ton CO2
+    NODE_POWER_WATTS = float(os.getenv("NODE_POWER_WATTS", "400"))  # Average node power consumption
+
+    # Multi-zone configuration
+    ZONE_MAPPING = json.loads(os.getenv("ZONE_MAPPING", '{"z0": "us-west", "z1": "us-east", "z2": "eu-central"}'))
+    HISTORY_RETENTION_DAYS = int(os.getenv("HISTORY_RETENTION_DAYS", "30"))
+    
+    # Categorize nodes by utilization
+    low_util_nodes = []
+    medium_util_nodes = []
+    high_util_nodes = []
+    
+    for node, metrics in node_metrics.items():
+        cpu_util = metrics.get('cpu', 0)
+        mem_util = metrics.get('memory', 0)
+        avg_util = (cpu_util + mem_util) / 2
+        
+        if avg_util < LOW_UTILIZATION_THRESHOLD:
+            low_util_nodes.append((node, avg_util))
+        elif avg_util < HIGH_UTILIZATION_THRESHOLD:
+            medium_util_nodes.append((node, avg_util))
+        else:
+            high_util_nodes.append((node, avg_util))
+    
+    # Sort nodes by utilization
+    low_util_nodes.sort(key=lambda x: x[1])
+    medium_util_nodes.sort(key=lambda x: x[1])
+    
+    # Consolidation logic based on environmental signals
+    if carbon_intensity > HIGH_CARBON_THRESHOLD or temperature > HIGH_TEMP_THRESHOLD:
+        # Aggressive consolidation when carbon intensity or temperature is high
+        logging.info("High carbon/temp detected. Aggressive consolidation mode.")
+        nodes_to_consolidate = [node for node, _ in low_util_nodes]
+        target_nodes = [node for node, _ in medium_util_nodes[:len(medium_util_nodes)//2]]
+    else:
+        # Normal consolidation for underutilized nodes
+        if len(low_util_nodes) >= 2:
+            # Consolidate lowest utilized nodes
+            nodes_to_consolidate = [node for node, _ in low_util_nodes[:len(low_util_nodes)//2]]
+            target_nodes = [node for node, _ in medium_util_nodes[:len(nodes_to_consolidate)]]
+    
+    return nodes_to_consolidate, target_nodes
+
+
+# === Core Consolidation Service ===
 class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
-    def TriggerConsolidation(self, request, context):  # noqa: N802
+    def __init__(self):
+        self.periodic_thread = None
+        self.running = False
+        
+    def start_periodic_analysis(self):
+        """Start periodic consolidation analysis."""
+        self.running = True
+        self.periodic_thread = threading.Thread(target=self._periodic_consolidation)
+        self.periodic_thread.start()
+        
+    def stop_periodic_analysis(self):
+        """Stop periodic consolidation analysis."""
+        self.running = False
+        if self.periodic_thread:
+            self.periodic_thread.join()
+    
+    def _execute_consolidation(self, nodes_to_consolidate: List[str], target_nodes: List[str], dry_run: bool = True) -> bool:
+        """Execute the consolidation by migrating pods and powering down nodes."""
+        if dry_run:
+            logging.info("[DRY RUN] Would consolidate %s to %s", nodes_to_consolidate, target_nodes)
+            return True
+        
+        success = True
+        migrated_nodes = []
+        
+        try:
+            # Step 1: Migrate pods from source nodes (K8s integration)
+            try:
+                from k8s_integration import migrate_pods_from_node
+                for i, source_node in enumerate(nodes_to_consolidate):
+                    target = target_nodes[i % len(target_nodes)] if target_nodes else None
+                    if target:
+                        logging.info("Migrating pods from %s to cluster (target preference: %s)", source_node, target)
+                        if migrate_pods_from_node(source_node, target):
+                            migrated_nodes.append(source_node)
+                        else:
+                            logging.error("Failed to migrate pods from %s", source_node)
+                            success = False
+            except ImportError:
+                logging.warning("K8s integration not available, skipping pod migration")
+            except Exception as e:
+                logging.error("Pod migration failed: %s", e)
+                success = False
+            
+            # Step 2: Power down empty nodes (Power Management integration)
+            if migrated_nodes:
+                try:
+                    from power_integration import power_down_node
+                    for node in migrated_nodes:
+                        logging.info("Powering down node %s", node)
+                        if power_down_node(node):
+                            # Calculate and record energy savings
+                            self._record_energy_savings(1)  # 1 node powered down
+                        else:
+                            logging.error("Failed to power down %s", node)
+                except ImportError:
+                    logging.warning("Power management integration not available")
+                except Exception as e:
+                    logging.error("Power management failed: %s", e)
+            
+            # Step 3: Record consolidation in history
+            self._record_consolidation_history(nodes_to_consolidate, target_nodes, success)
+            
+            # Update metrics
+            if success:
+                CONSOLIDATIONS_EXECUTED.inc()
+            
+        except Exception as e:
+            logging.error("Consolidation execution failed: %s", e)
+            success = False
+        
+        return success
+    
+    def _record_energy_savings(self, nodes_powered_down: int):
+        """Calculate and record energy and cost savings."""
+        # Get configuration
+        node_power = float(os.getenv("NODE_POWER_WATTS", "400"))  # Watts
+        energy_cost = float(os.getenv("ENERGY_COST_PER_KWH", "0.12"))  # USD/kWh
+        carbon_per_kwh = float(os.getenv("CURRENT_CARBON_INTENSITY", "250"))  # gCO2/kWh
+        carbon_credit_price = float(os.getenv("CARBON_CREDIT_PER_TON", "50"))  # USD/ton
+        
+        # Calculate hourly energy saved
+        energy_saved_kwh = (node_power * nodes_powered_down) / 1000  # Convert W to kW
+        
+        # Calculate cost savings
+        cost_saved = energy_saved_kwh * energy_cost
+        
+        # Calculate carbon savings
+        carbon_saved_g = energy_saved_kwh * carbon_per_kwh
+        carbon_saved_tons = carbon_saved_g / 1000000  # Convert g to tons
+        carbon_credit_value = carbon_saved_tons * carbon_credit_price
+        
+        # Update metrics
+        ENERGY_SAVED_KWH.inc(energy_saved_kwh)
+        COST_SAVED_USD.inc(cost_saved + carbon_credit_value)
+        
+        logging.info(
+            "Energy savings: %.2f kWh/hr, Cost savings: $%.2f/hr (energy: $%.2f, carbon credits: $%.2f)",
+            energy_saved_kwh, cost_saved + carbon_credit_value, cost_saved, carbon_credit_value
+        )
+    
+    def _record_consolidation_history(self, source_nodes: List[str], target_nodes: List[str], success: bool):
+        """Record consolidation event for historical analysis."""
+        try:
+            # In production, this would write to a database or time-series store
+            # For now, log the event with timestamp
+            event = {
+                "timestamp": datetime.now().isoformat(),
+                "source_nodes": source_nodes,
+                "target_nodes": target_nodes,
+                "success": success,
+                "carbon_intensity": CARBON_INTENSITY._value.get() if hasattr(CARBON_INTENSITY, '_value') else 0,
+                "temperature": ZONE_TEMPERATURE._value.get() if hasattr(ZONE_TEMPERATURE, '_value') else 0,
+                "mode": "aggressive" if CARBON_INTENSITY._value.get() > 200 or ZONE_TEMPERATURE._value.get() > 28 else "normal"
+            }
+            
+            # Use the historical analysis module
+            try:
+                from historical_analysis import record_consolidation_event
+                mode = "aggressive" if CARBON_INTENSITY._value.get() > 200 or ZONE_TEMPERATURE._value.get() > 28 else "normal"
+                record_consolidation_event(
+                    source_nodes,
+                    target_nodes,
+                    success,
+                    CARBON_INTENSITY._value.get() if hasattr(CARBON_INTENSITY, '_value') else 0,
+                    ZONE_TEMPERATURE._value.get() if hasattr(ZONE_TEMPERATURE, '_value') else 0,
+                    mode
+                )
+            except:
+                # Fallback to simple file recording
+                history_file = "/tmp/consolidation_history.json"
+                try:
+                    with open(history_file, "a") as f:
+                        f.write(json.dumps(event) + "\n")
+                except:
+                    pass
+                    
+            logging.info("Consolidation event recorded: %s", event)
+        except Exception as e:
+            logging.warning("Failed to record consolidation history: %s", e)
+    
+    def _periodic_consolidation(self):
+        """Periodically analyze and suggest consolidations."""
+        interval = int(os.getenv("CONSOLIDATION_INTERVAL_SECONDS", "300"))  # 5 minutes default
+        
+        while self.running:
+            try:
+                logging.info("Running periodic consolidation analysis...")
+                
+                # Get sustainability signals
+                location = os.getenv("DEFAULT_LOCATION", "local")
+                zone = os.getenv("DEFAULT_ZONE", "z0")
+                stub = _get_signals_stub()
+                
+                carbon_resp = stub.GetCarbonIntensity(LocationRequest(location=location))
+                thermal_resp = stub.GetThermalData(ZoneRequest(zone=zone))
+                
+                # Get multi-zone temperatures
+                try:
+                    from multi_zone_thermal import get_zone_temperatures, zone_aware_consolidation
+                    zone_temps = get_zone_temperatures(stub)
+                except:
+                    zone_temps = {zone: thermal_resp.temperature_c}
+                
+                # Get node metrics
+                node_metrics = _get_node_metrics()
+                
+                # Analyze consolidation opportunities
+                nodes_to_consolidate, target_nodes = _analyze_consolidation_opportunities(
+                    node_metrics, 
+                    carbon_resp.grams_co2_per_kwh,
+                    thermal_resp.temperature_c
+                )
+                
+                # Apply zone-aware adjustments
+                if zone_temps and nodes_to_consolidate:
+                    try:
+                        nodes_to_consolidate, target_nodes = zone_aware_consolidation(
+                            nodes_to_consolidate, target_nodes, zone_temps
+                        )
+                    except:
+                        pass  # Use original plan if zone awareness fails
+                
+                if nodes_to_consolidate:
+                    logging.info(
+                        "Consolidation recommendation: Migrate workloads from %s to %s",
+                        nodes_to_consolidate, target_nodes
+                    )
+                    # Execute consolidation actions
+                    self._execute_consolidation(nodes_to_consolidate, target_nodes, dry_run=False)
+                else:
+                    logging.info("No consolidation opportunities found.")
+                    
+            except Exception as e:
+                logging.error("Periodic consolidation analysis failed: %s", e)
+            
+            time.sleep(interval)
+    
+    def TriggerConsolidation(self, request, context):
+        """Handles consolidation trigger requests."""
         RPC_REQUESTS.labels("TriggerConsolidation").inc()
         with RPC_LATENCY.labels("TriggerConsolidation").time():
             logging.info("Consolidation triggered (dry_run=%s)", request.dry_run)
-            # Consult signals to decide potential migration targets or timing (dummy output).
+
             location = os.getenv("DEFAULT_LOCATION", "local")
             zone = os.getenv("DEFAULT_ZONE", "z0")
+            carbon_intensity = 0
+            temperature = 0
+            
             try:
                 stub = _get_signals_stub()
                 ci = stub.GetCarbonIntensity(LocationRequest(location=location))
                 th = stub.GetThermalData(ZoneRequest(zone=zone))
-                GAUGE_CARBON.set(ci.grams_co2_per_kwh)
-                GAUGE_TEMP.set(th.temperature_c)
+                carbon_intensity = ci.grams_co2_per_kwh
+                temperature = th.temperature_c
+                CARBON_INTENSITY.set(carbon_intensity)
+                ZONE_TEMPERATURE.set(temperature)
                 message = (
-                    f"consolidation scheduled using signals: {ci.grams_co2_per_kwh} gCO2/kWh, "
-                    f"{th.temperature_c}C@{zone}"
+                    f"Consolidation analysis complete: {carbon_intensity:.1f} gCO2/kWh, "
+                    f"{temperature:.1f}°C @ {zone}"
                 )
             except Exception as e:
                 logging.warning("Failed to fetch sustainability signals: %s", e)
-                RPC_ERRORS.labels("TriggerConsolidation").inc()
-                message = "consolidation scheduled (signals unavailable)"
+                RPC_REQUESTS.labels("TriggerConsolidation_error").inc()
+                message = "Consolidation analysis complete (signals unavailable)"
 
-        # Query cluster CPU/memory from Prometheus (best-effort)
-        cpu_q = '1 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m]))'
-        mem_q = '1 - (sum(node_memory_MemAvailable_bytes)/sum(node_memory_MemTotal_bytes))'
-        cpu = _query_prometheus(cpu_q)
-        mem = _query_prometheus(mem_q)
-        if cpu is not None:
-            GAUGE_CPU.set(cpu)
-        if mem is not None:
-            GAUGE_MEM.set(mem)
-        if cpu is not None or mem is not None:
-            extra = []
+            # Query cluster CPU/memory utilization
+            cpu_q = '1 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m]))'
+            mem_q = '1 - (sum(node_memory_MemAvailable_bytes)/sum(node_memory_MemTotal_bytes))'
+            cpu = _query_prometheus(cpu_q)
+            mem = _query_prometheus(mem_q)
+
             if cpu is not None:
-                extra.append(f"cpu={cpu:.2f}")
+                CLUSTER_CPU.set(cpu)
             if mem is not None:
-                extra.append(f"mem={mem:.2f}")
-            message = message + " | " + ", ".join(extra)
+                CLUSTER_MEMORY.set(mem)
 
-        return pb2.ConsolidationStatus(
-            success=True,
-            message=message,
-            affected_nodes=["node-1", "node-2"],
-        )
+            # Get multi-zone temperatures if available
+            zone_temps = {}
+            try:
+                from multi_zone_thermal import get_zone_temperatures, zone_aware_consolidation, get_zone_recommendations
+                zone_temps = get_zone_temperatures(stub)
+                zone_recommendations = get_zone_recommendations(zone_temps)
+                for rec in zone_recommendations:
+                    logging.info("Zone recommendation: %s", rec)
+            except:
+                zone_temps = {zone: temperature}
+            
+            # Get detailed node metrics
+            node_metrics = _get_node_metrics()
+            nodes_to_consolidate, target_nodes = _analyze_consolidation_opportunities(
+                node_metrics, carbon_intensity, temperature
+            )
+            
+            # Apply zone-aware adjustments
+            if zone_temps and nodes_to_consolidate:
+                try:
+                    nodes_to_consolidate, target_nodes = zone_aware_consolidation(
+                        nodes_to_consolidate, target_nodes, zone_temps
+                    )
+                except:
+                    pass  # Use original plan if zone awareness fails
+            
+            # Get historical insights
+            historical_insights = {}
+            try:
+                from historical_analysis import get_historical_insights
+                historical_insights = get_historical_insights()
+                for rec in historical_insights.get('recommendations', []):
+                    logging.info("Historical insight: %s", rec)
+            except:
+                pass  # Continue without historical analysis
+            
+            affected_nodes = []
+            
+            if not request.dry_run and nodes_to_consolidate:
+                # Execute actual consolidation
+                success = self._execute_consolidation(nodes_to_consolidate, target_nodes, dry_run=False)
+                affected_nodes = nodes_to_consolidate + target_nodes
+                if success:
+                    message += f" | Consolidating {len(nodes_to_consolidate)} nodes"
+                else:
+                    message += f" | Consolidation execution failed"
+            elif nodes_to_consolidate:
+                affected_nodes = nodes_to_consolidate + target_nodes
+                message += f" | Would consolidate {len(nodes_to_consolidate)} nodes (dry-run)"
+            else:
+                message += " | No consolidation needed"
+
+            if cpu is not None or mem is not None:
+                extra = []
+                if cpu is not None:
+                    extra.append(f"cpu={cpu:.2%}")
+                if mem is not None:
+                    extra.append(f"mem={mem:.2%}")
+                message += " | Cluster: " + ", ".join(extra)
+
+            return pb2.ConsolidationStatus(
+                success=True,
+                message=message,
+                affected_nodes=affected_nodes,
+            )
 
 
+# === Main Entrypoint ===
 def serve():
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+    
+    logging.info("Starting ConsolidationEngine...")
     _start_metrics_server()
-    port = int(os.getenv("PORT", "50051"))
+
+    port = int(os.getenv("PORT", "50052"))
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
-    pb2_grpc.add_ConsolidationEngineServicer_to_server(ConsolidationEngineServicer(), server)
+    
+    # Create servicer and start periodic analysis
+    servicer = ConsolidationEngineServicer()
+    pb2_grpc.add_ConsolidationEngineServicer_to_server(servicer, server)
+    
+    # Enable gRPC reflection if available (optional, for debugging)
+    if REFLECTION_AVAILABLE:
+        SERVICE_NAMES = (
+            pb2.DESCRIPTOR.services_by_name['ConsolidationEngine'].full_name,
+            reflection.SERVICE_NAME,
+        )
+        reflection.enable_server_reflection(SERVICE_NAMES, server)
+        logging.info("gRPC reflection enabled for debugging")
+    else:
+        logging.info("gRPC reflection not available - service running without reflection")
+
     server.add_insecure_port(f"[::]:{port}")
     logging.info("ConsolidationEngine gRPC server listening on port %d", port)
+    
+    # Start periodic consolidation analysis
+    servicer.start_periodic_analysis()
+    
     server.start()
-    server.wait_for_termination()
+    
+    try:
+        server.wait_for_termination()
+    except KeyboardInterrupt:
+        logging.info("Shutting down ConsolidationEngine...")
+        servicer.stop_periodic_analysis()
+        server.stop(0)
 
 
 if __name__ == "__main__":
