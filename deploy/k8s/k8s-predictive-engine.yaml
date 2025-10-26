@@ -1,0 +1,97 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: predictive-scaling-engine
+  namespace: greenscale
+  labels:
+    app: predictive-scaling-engine
+    component: prediction
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: predictive-scaling-engine
+  template:
+    metadata:
+      labels:
+        app: predictive-scaling-engine
+        component: prediction
+    spec:
+      serviceAccountName: greenscale-controller
+      containers:
+      - name: predictive-engine
+        image: greenscale/predictive-scaling-engine:dev
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: grpc
+          containerPort: 50054
+          protocol: TCP
+        - name: metrics
+          containerPort: 9000
+          protocol: TCP
+        env:
+        - name: PROMETHEUS_BASE_URL
+          value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
+        - name: GRPC_PORT
+          value: "50054"
+        - name: METRICS_PORT
+          value: "9000"
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+        livenessProbe:
+          tcpSocket:
+            port: 50054
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          tcpSocket:
+            port: 50054
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: predictive-scaling-engine
+  namespace: greenscale
+  labels:
+    app: predictive-scaling-engine
+spec:
+  type: ClusterIP
+  ports:
+  - port: 50054
+    targetPort: 50054
+    protocol: TCP
+    name: grpc
+  - port: 9000
+    targetPort: 9000
+    protocol: TCP
+    name: metrics
+  selector:
+    app: predictive-scaling-engine
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: predictive-scaling-engine
+  namespace: greenscale
+  labels:
+    app: predictive-scaling-engine
+    release: monitoring
+spec:
+  selector:
+    matchLabels:
+      app: predictive-scaling-engine
+  endpoints:
+  - port: metrics
+    interval: 30s
+    path: /metrics

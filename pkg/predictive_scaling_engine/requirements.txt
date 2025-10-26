@@ -1,0 +1,13 @@
+grpcio==1.76.0
+grpcio-tools==1.76.0
+protobuf>=6.33.0
+prometheus-client
+git+https://github.com/kragniz/python-etcd3.git@e58a899579ba416449c4e225b61f039457c8072a
+requests
+cachetools
+pandas>=2.0.0
+numpy>=1.24.0
+scikit-learn>=1.3.0
+xgboost>=2.0.0
+python-dateutil
+pyyaml

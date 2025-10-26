@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+package predictive;
+
+service PredictiveService {
+  // Predict scaling action for a given timestamp
+  rpc PredictScaling (PredictionRequest) returns (PredictionResponse);
+  
+  // Get forecast for a time window
+  rpc GetForecastWindow (ForecastRequest) returns (ForecastResponse);
+  
+  // Manually trigger model retraining
+  rpc TriggerRetrain (RetrainRequest) returns (RetrainResponse);
+  
+  // Get model health metrics
+  rpc GetModelHealth (HealthRequest) returns (HealthResponse);
+}
+
+message PredictionRequest {
+  string timestamp = 1;
+  map<string, double> current_metrics = 2;
+  map<string, double> environmental_signals = 3;
+}
+
+message PredictionResponse {
+  double predicted_cpu_usage = 1;
+  double predicted_memory_usage = 2;
+  int32 recommended_nodes = 3;
+  string action = 4;  // "scale_up", "scale_down", "maintain"
+  double confidence = 5;
+  CostBreakdown cost_analysis = 6;
+}
+
+message CostBreakdown {
+  double energy_cost = 1;
+  double thermal_cost = 2;
+  double carbon_cost = 3;
+  double wakeup_cost = 4;
+  double total_cost = 5;
+}
+
+message ForecastRequest {
+  string start_time = 1;
+  string end_time = 2;
+  int32 interval_minutes = 3;
+}
+
+message ForecastResponse {
+  repeated PredictionPoint forecast = 1;
+  string model_version = 2;
+}
+
+message PredictionPoint {
+  string timestamp = 1;
+  double cpu_forecast = 2;
+  double memory_forecast = 3;
+  int32 recommended_nodes = 4;
+  double carbon_intensity = 5;
+}
+
+message RetrainRequest {
+  string data_source = 1;
+  int32 lookback_days = 2;
+}
+
+message RetrainResponse {
+  bool success = 1;
+  string message = 2;
+  double new_accuracy = 3;
+  string model_version = 4;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string model_version = 1;
+  double current_accuracy = 2;
+  string last_trained = 3;
+  int32 predictions_served = 4;
+  double avg_latency_ms = 5;
+}
