@@ -3,3 +3,6 @@ k3s-kubeconfig.yaml
 *.kubeconfig
 .idea/
 .venv/
+
+# Tar archives
+*.tar
