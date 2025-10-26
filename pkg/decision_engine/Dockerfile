@@ -26,6 +26,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY --from=builder /app/*_pb2.py /app/*_pb2_grpc.py ./
 # Copy application code
 COPY server.py ./
+COPY node_manager.py ./
+COPY decision_logic.py ./
 
 EXPOSE 50051
 CMD ["python", "server.py"]
