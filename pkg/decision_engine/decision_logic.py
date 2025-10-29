@@ -47,6 +47,8 @@ class NodeCandidate:
         zone: str,
         available_cpu_cores: float,  # Cores available after current usage
         available_memory_gb: float,  # GB available after current usage
+        location: str = "US",  # Country code for carbon intensity queries
+        hvac_zone: str = "default",  # HVAC zone for thermal data queries
     ):
         self.node_id = node_id
         self.power_state = power_state
@@ -56,6 +58,8 @@ class NodeCandidate:
         self.zone = zone
         self.available_cpu_cores = available_cpu_cores
         self.available_memory_gb = available_memory_gb
+        self.location = location
+        self.hvac_zone = hvac_zone
 
 
 class WorkloadRequirements:
@@ -122,67 +126,81 @@ def calculate_wakeup_penalty(
 
 def calculate_thermal_cost(
     node: NodeCandidate,
-    thermal_data: Optional[Dict[str, float]] = None,
+    temperature_c: Optional[float] = None,
 ) -> float:
     """
-    Calculate thermal penalty for node.
+    Calculate thermal penalty for node based on HVAC zone temperature.
 
-    MOCKED FOR NOW: Returns a placeholder based on zone.
-    Real implementation would use HVAC efficiency data from sustainability_signals.
+    Higher temperature indicates less efficient cooling, resulting in higher cost.
+    Temperature is used directly as the penalty value.
 
     Args:
         node: Candidate node
-        thermal_data: Optional thermal data from sustainability signals
+        temperature_c: Temperature in Celsius from sustainability_signals (optional)
 
     Returns:
-        Thermal penalty cost
+        Thermal penalty cost (temperature-based)
     """
-    # Mock: Higher penalty for zones with poor cooling
-    # In reality, this would query sustainability_signals for zone thermal efficiency
-    if thermal_data and node.zone in thermal_data:
+    if temperature_c is not None:
         # Higher temperature = higher cost
-        return thermal_data[node.zone]
+        # Temperature is already a good cost metric (15-30°C range)
+        return temperature_c
 
-    # Default mock values by zone
-    mock_penalties = {
-        "zone-a": 10.0,
-        "zone-b": 15.0,
-        "zone-c": 20.0,
+    # Fallback: use default temperature for the zone
+    # Default mock values by zone (for graceful degradation)
+    default_temps = {
+        "zone-a": 20.0,
+        "zone-b": 22.5,
+        "zone-c": 25.0,
     }
-    return mock_penalties.get(node.zone, 12.5)  # Default moderate penalty
+    fallback_temp = default_temps.get(node.zone, 22.0)
+    logging.debug(f"No thermal data for node {node.node_id}, using fallback: {fallback_temp}°C")
+    return fallback_temp
 
 
 def calculate_renewable_penalty(
-    location: str = "local",
     carbon_intensity: Optional[float] = None,
+    location: str = "US",
 ) -> float:
     """
-    Calculate renewable mismatch penalty.
+    Calculate renewable mismatch penalty based on grid carbon intensity.
 
-    MOCKED FOR NOW: Returns a placeholder.
-    Real implementation would use real-time grid carbon intensity.
+    Higher carbon intensity indicates dirtier grid energy, resulting in higher penalty.
+    This encourages placement in regions/times with cleaner energy.
 
     Args:
-        location: Geographic location
         carbon_intensity: Carbon intensity in gCO2/kWh from sustainability signals
+        location: Geographic location (for fallback logging)
 
     Returns:
         Renewable mismatch penalty (higher when grid is carbon-intensive)
     """
     if carbon_intensity is not None:
         # Normalize carbon intensity to a penalty value
-        # Example: 100 gCO2/kWh = low penalty, 500+ = high penalty
+        # Typical range: 100-600 gCO2/kWh -> 10-60 penalty units
+        # Division by 10 keeps it in reasonable range for cost function
         return carbon_intensity / 10.0
 
-    # Default mock value
-    return 12.34  # Placeholder
+    # Fallback: use default carbon intensity for location
+    # These are rough estimates if sustainability signals are unavailable
+    default_carbon = {
+        "US": 40.8,    # ~408 gCO2/kWh / 10
+        "GB": 27.2,    # ~272 gCO2/kWh / 10
+        "DE": 36.3,    # ~363 gCO2/kWh / 10
+        "FR": 9.1,     # ~91 gCO2/kWh / 10
+        "SG": 43.1,    # ~431 gCO2/kWh / 10
+        "DEFAULT": 40.0,
+    }
+    fallback_penalty = default_carbon.get(location, default_carbon["DEFAULT"])
+    logging.debug(f"No carbon intensity for {location}, using fallback: {fallback_penalty * 10}gCO2/kWh")
+    return fallback_penalty
 
 
 def calculate_total_cost(
     node: NodeCandidate,
     workload: WorkloadRequirements,
     weights: CostWeights,
-    thermal_data: Optional[Dict[str, float]] = None,
+    temperature_c: Optional[float] = None,
     carbon_intensity: Optional[float] = None,
 ) -> float:
     """
@@ -194,16 +212,16 @@ def calculate_total_cost(
         node: Candidate node
         workload: Workload resource requirements
         weights: Cost weight configuration
-        thermal_data: Optional thermal data by zone
-        carbon_intensity: Optional carbon intensity value
+        temperature_c: Temperature in Celsius from sustainability signals (optional)
+        carbon_intensity: Carbon intensity in gCO2/kWh from sustainability signals (optional)
 
     Returns:
         Total cost for placing workload on this node
     """
     e_cost = calculate_energy_cost(node, workload, weights)
     w_cost = calculate_wakeup_penalty(node, weights)
-    t_cost = calculate_thermal_cost(node, thermal_data)
-    r_cost = calculate_renewable_penalty(carbon_intensity=carbon_intensity)
+    t_cost = calculate_thermal_cost(node, temperature_c)
+    r_cost = calculate_renewable_penalty(carbon_intensity, node.location)
 
     total_cost = (
         weights.energy * e_cost +
@@ -213,8 +231,8 @@ def calculate_total_cost(
     )
 
     logging.debug(
-        f"Node {node.node_id}: E={e_cost:.2f}W, W={w_cost:.0f}, T={t_cost:.2f}, "
-        f"R={r_cost:.2f} => Total={total_cost:.2f}"
+        f"Node {node.node_id}: E={e_cost:.2f}W, W={w_cost:.0f}, T={t_cost:.2f}°C, "
+        f"R={r_cost:.2f} (carbon={carbon_intensity or 'fallback'}gCO2/kWh) => Total={total_cost:.2f}"
     )
 
     return total_cost
@@ -224,20 +242,20 @@ def select_optimal_node(
     candidates: List[NodeCandidate],
     workload: WorkloadRequirements,
     weights: CostWeights,
-    thermal_data: Optional[Dict[str, float]] = None,
-    carbon_intensity: Optional[float] = None,
+    node_thermal_data: Optional[Dict[str, float]] = None,
+    node_carbon_intensity: Optional[Dict[str, float]] = None,
 ) -> Optional[NodeCandidate]:
     """
     Select the optimal node from candidates using cost function.
 
-    Uses NumPy for efficient vectorized computation.
+    Uses NumPy for efficient vectorized computation with per-node sustainability data.
 
     Args:
         candidates: List of candidate nodes
         workload: Workload resource requirements
         weights: Cost weight configuration
-        thermal_data: Optional thermal data by zone
-        carbon_intensity: Optional carbon intensity value
+        node_thermal_data: Optional dict mapping node_id to temperature (°C)
+        node_carbon_intensity: Optional dict mapping node_id to carbon intensity (gCO2/kWh)
 
     Returns:
         Optimal node with minimum cost, or None if no candidates
@@ -245,11 +263,15 @@ def select_optimal_node(
     if not candidates:
         return None
 
-    # Calculate cost for all candidates
-    costs = np.array([
-        calculate_total_cost(node, workload, weights, thermal_data, carbon_intensity)
-        for node in candidates
-    ])
+    # Calculate cost for all candidates with per-node sustainability data
+    costs = []
+    for node in candidates:
+        temp = node_thermal_data.get(node.node_id) if node_thermal_data else None
+        carbon = node_carbon_intensity.get(node.node_id) if node_carbon_intensity else None
+        cost = calculate_total_cost(node, workload, weights, temp, carbon)
+        costs.append(cost)
+
+    costs = np.array(costs)
 
     # Find minimum cost index
     min_idx = np.argmin(costs)
