@@ -107,8 +107,8 @@ metadata:
   namespace: greenscale
 type: Opaque
 stringData:
-  watttime-username: "YOUR_OWN"
-  watttime-password: "YOUR_OWN"
+  watttime-username: "random"
+  watttime-password: "dau6RHOG7skep!"
 ---
 apiVersion: apps/v1
 kind: Deployment

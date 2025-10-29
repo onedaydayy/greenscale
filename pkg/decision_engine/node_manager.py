@@ -195,6 +195,10 @@ class NodeManager:
         zone = metadata.get("zone", "unknown")
         power_state = state.get("power_state", "stopped")
 
+        # Extract sustainability signal metadata
+        location = metadata.get("location", "US")  # Country code for carbon intensity
+        hvac_zone = metadata.get("hvac_zone", "default")  # HVAC zone for thermal data
+
         # Calculate available resources
         if power_state == "running":
             # Query Prometheus for current utilization
@@ -218,6 +222,8 @@ class NodeManager:
             zone=zone,
             available_cpu_cores=available_cpu,
             available_memory_gb=available_memory,
+            location=location,
+            hvac_zone=hvac_zone,
         )
 
     def get_all_candidates(self) -> List[NodeCandidate]:
