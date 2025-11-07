@@ -261,3 +261,87 @@ subjects:
   - kind: ServiceAccount
     name: greenscale-controller
     namespace: greenscale
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vmengine
+  namespace: greenscale
+  labels:
+    app: vmengine
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vmengine
+  template:
+    metadata:
+      labels:
+        app: vmengine
+    spec:
+      # Note: vmEngine requires access to host's Multipass
+      # For production, consider using DaemonSet on specific nodes
+      # or running vmEngine outside the cluster
+      hostNetwork: true
+      containers:
+        - name: vmengine
+          image: greenscale/vmengine:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: grpc
+              containerPort: 5209
+              protocol: TCP
+          env:
+            - name: ASPNETCORE_URLS
+              value: "http://+:5209"
+            - name: ASPNETCORE_ENVIRONMENT
+              value: "Production"
+          volumeMounts:
+            # Mount host's multipass socket (Linux with snap)
+            - name: multipass-socket
+              mountPath: /var/snap/multipass/common/multipass_socket
+              readOnly: false
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 5209
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 5209
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # Uncomment if socket access requires privilege
+          # securityContext:
+          #   privileged: true
+      volumes:
+        - name: multipass-socket
+          hostPath:
+            path: /var/snap/multipass/common/multipass_socket
+            type: Socket
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vmengine
+  namespace: greenscale
+  labels:
+    app: vmengine
+spec:
+  selector:
+    app: vmengine
+  ports:
+    - name: grpc
+      port: 5209
+      targetPort: 5209
+      protocol: TCP
+  type: ClusterIP

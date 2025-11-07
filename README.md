@@ -8,6 +8,7 @@ Core components
 - sustainability_signals (gRPC): carbon/thermal signals
 - power_management_service (FastAPI): IPMI abstraction layer (mocked)
 - greenscale-controller (kopf): watches Pods and logs events (scaffold)
+- **vmengine (gRPC)**: automated Multipass VM management (NEW!)
 
 Observability
 - kube-prometheus-stack (Prometheus, Grafana, Node Exporter, kube-state-metrics)
@@ -17,11 +18,31 @@ Dev cluster options
 - Multipass + k3s (heterogeneous VMs)
 
 Getting started
+
+### Quick Start (Automated with vmEngine) 🚀
+
+**New!** Automated cluster provisioning in one command:
+
+```bash
+# 1. Start vmEngine service
+cd pkg/vmengine && dotnet run &
+
+# 2. Run automated provisioning
+cd ../../setup && ./provision-k3s-cluster.sh
+
+# Result: Complete 3-node k3s cluster ready in ~2 minutes!
+```
+
+See [VMENGINE_INTEGRATION.md](VMENGINE_INTEGRATION.md) for details.
+
+### Manual Setup (Traditional)
+
 1) Build images locally
    - `docker compose build`
    - `docker build -t greenscale/controller:dev ./cmd/greenscale-controller`
-2) Create a k3s cluster with Multipass VMs (Windows host)
-   - See `docs/SETUP.md` Section 2 for exact commands
+2) Create a k3s cluster with Multipass VMs
+   - **Automated**: `./setup/provision-k3s-cluster.sh` (uses vmEngine)
+   - **Manual**: See `docs/SETUP.md` Section 2 for exact commands
 3) Load images into the VMs (import via `ctr`) or push to a registry
    - This repo has commands in `docs/SETUP.md` for the import flow
 4) Deploy GreenScale
@@ -38,7 +59,12 @@ Dashboards & metrics
   - Search for `decision_engine_rpc_requests_total`, `consolidation_engine_cluster_cpu_utilization_ratio`, `pms_actions_total`, etc.
   - Grafana built-ins: Kubernetes / Compute Resources dashboards (Node/Pod/Cluster)
 
-Detailed instructions are in `docs/SETUP.md`.
+### Documentation
+
+- **[VMENGINE_INTEGRATION.md](VMENGINE_INTEGRATION.md)** - 🆕 Automated VM provisioning guide
+- **[docs/VMENGINE.md](docs/VMENGINE.md)** - 🆕 vmEngine API reference and usage
+- **[docs/SETUP.md](docs/SETUP.md)** - Detailed manual setup instructions
+- **[quickstart.md](quickstart.md)** - Post-install smoke test guide
 
 ### Verify quickly
 - Follow `quickstart.md` for a post-install smoke test (pod status, REST smoke test, Prometheus/Grafana queries).
