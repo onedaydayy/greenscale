@@ -1,0 +1,26 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+scrape_configs:
+  # GreenScale Exporter
+  - job_name: 'greenscale-exporter'
+    static_configs:
+      - targets: ['greenscale-exporter:9100']
+        labels:
+          environment: 'production'
+          cluster: 'k3s'
+
+  # Consolidation Engine metrics (if deployed)
+  - job_name: 'consolidation-engine'
+    static_configs:
+      - targets: ['host.docker.internal:9000']  # Adjust based on your setup
+        labels:
+          service: 'consolidation-engine'
+
+  # Sustainability Signals metrics (if deployed)
+  - job_name: 'sustainability-signals'
+    static_configs:
+      - targets: ['host.docker.internal:9001']  # Adjust based on your setup
+        labels:
+          service: 'sustainability-signals'
