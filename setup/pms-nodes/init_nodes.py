@@ -23,14 +23,15 @@ from requests.exceptions import RequestException
 
 
 # Sample node configurations based on SETUP.md cluster specs
+# Updated with different locations and HVAC zones for sustainability signals testing
 SAMPLE_NODES = [
     {
         "node_id": "k3s-master",
         "multipass_vm_name": "k3s-master",
         "ipmi_address": None,  # Mock deployment, no real IPMI
-        "zone": "datacenter-a",
+        "zone": "zone-master",
         "location": "SG",  # Singapore for carbon intensity
-        "hvac_zone": "datacenter-a-cold-aisle",
+        "hvac_zone": "datacenter-C-row-1",  # Hot zone for testing
         "hardware": {
             "cpu_cores": 2,
             "memory_gb": 2,
@@ -43,30 +44,30 @@ SAMPLE_NODES = [
         "node_id": "k3s-agent1",
         "multipass_vm_name": "k3s-agent1",
         "ipmi_address": None,
-        "zone": "datacenter-b",
-        "location": "SG",
-        "hvac_zone": "datacenter-b-zone-1",
+        "zone": "zone-a",
+        "location": "US",  # US - higher carbon intensity (~408 gCO2/kWh)
+        "hvac_zone": "datacenter-A-row-1",  # Cool zone (~20°C)
         "hardware": {
-            "cpu_cores": 1,
-            "memory_gb": 1,
-            "disk_gb": 20,
-            "power_draw_watts": 25,  # Low-power node
-            "boot_time_seconds": 25,
+            "cpu_cores": 4,
+            "memory_gb": 8,
+            "disk_gb": 50,
+            "power_draw_watts": 150,  # More powerful than original
+            "boot_time_seconds": 30,
         },
     },
     {
         "node_id": "k3s-agent2",
         "multipass_vm_name": "k3s-agent2",
         "ipmi_address": None,
-        "zone": "datacenter-b",
-        "location": "SG",
-        "hvac_zone": "datacenter-b-zone-2",
+        "zone": "zone-b",
+        "location": "GB",  # UK - lower carbon intensity (~272 gCO2/kWh)
+        "hvac_zone": "datacenter-B-row-2",  # Warm zone (~24°C)
         "hardware": {
             "cpu_cores": 4,
-            "memory_gb": 4,
-            "disk_gb": 20,
-            "power_draw_watts": 80,  # High-performance node
-            "boot_time_seconds": 35,
+            "memory_gb": 8,
+            "disk_gb": 50,
+            "power_draw_watts": 120,  # More efficient than agent1
+            "boot_time_seconds": 25,
         },
     },
 ]

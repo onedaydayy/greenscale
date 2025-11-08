@@ -1,0 +1,37 @@
+# Ignore shell scripts
+*.sh
+
+# Ignore documentation
+README.md
+*.md
+
+# Ignore compiled proto files (we compile them in Dockerfile)
+*_pb2.py
+*_pb2_grpc.py
+
+# Ignore Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Ignore virtual environments
+venv/
+env/
+.venv/
+
+# Ignore IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Ignore test files
+test_*.py
+*_test.py
+
+# Ignore git files
+.git/
+.gitignore
