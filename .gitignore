@@ -4,10 +4,12 @@ k3s-config.yaml
 *.kubeconfig
 .idea/
 .venv/
+*.yaml
 
 # Tar archives
 *.tar
 
 # Documentation 
-pkg/consolidation_engine/DEMO_SCRIPT.md
-pkg/consolidation_engine/README.md
+**/pkg/consolidation_engine/docs/
+*.txt
+*.ps1

@@ -66,8 +66,8 @@ spec:
     spec:
       containers:
         - name: consolidation-engine
-          image: greenscale/consolidation-engine:v4
-          imagePullPolicy: Never
+          image: greenscale/consolidation-engine:v5
+          imagePullPolicy: IfNotPresent
           env:
             - name: PORT
               value: "50052"
