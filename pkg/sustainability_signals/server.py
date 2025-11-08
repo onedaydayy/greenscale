@@ -148,22 +148,50 @@ def serve():
     """Start the Sustainability Signals gRPC server."""
     logging.basicConfig(level=logging.INFO)
 
-    # Expose Prometheus metrics on METRICS_PORT (default 9000)
-    mport = int(os.getenv("METRICS_PORT", "9000"))
+    # Expose Prometheus metrics on METRICS_PORT (default 9001)
+    mport = int(os.getenv("METRICS_PORT", "9001"))
     start_http_server(mport)
     logging.info(f"SustainabilitySignals metrics server on :{mport}")
 
-    # Initialize etcd client
+    # Initialize etcd client (optional for demo mode)
+    etcd_client = None
     try:
         etcd_client = _get_etcd_client()
+        logging.info("Using etcd for thermal data")
     except Exception as e:
-        logging.error(f"Cannot start service without etcd connection: {e}")
-        logging.error("Please ensure etcd is running and ETCD_ENDPOINTS is configured correctly")
-        return
+        logging.warning(f"etcd connection failed: {e}")
+        logging.warning("Running in DEMO MODE with mock thermal data")
+        logging.warning("Set ETCD_ENDPOINTS environment variable to use real etcd")
 
     # Initialize providers
     carbon_provider = WattTimeProvider()
-    thermal_provider = EtcdThermalProvider(etcd_client)
+    
+    # Use mock thermal provider if etcd is unavailable
+    if etcd_client:
+        thermal_provider = EtcdThermalProvider(etcd_client)
+    else:
+        # Create a mock thermal provider for demo mode
+        from thermal_provider import ThermalData
+        
+        class MockThermalProvider:
+            def get_thermal_data(self, zone: str) -> ThermalData:
+                """Return mock thermal data for demo."""
+                mock_configs = {
+                    "z0": (22.5, 45.0, 5.0),
+                    "z1": (24.0, 50.0, 5.5),
+                    "z2": (23.0, 48.0, 5.2),
+                }
+                temp, humidity, energy = mock_configs.get(zone, (23.0, 47.0, 5.0))
+                return ThermalData(
+                    temperature_c=temp,
+                    humidity_percent=humidity,
+                    energy_consumption_kwh=energy,
+                    zone=zone,
+                    source="mock-demo-mode"
+                )
+        
+        thermal_provider = MockThermalProvider()
+        logging.info("Mock thermal provider initialized for demo mode")
 
     # Start gRPC server
     port = int(os.getenv("PORT", "50053"))
