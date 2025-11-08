@@ -2,7 +2,13 @@ import os
 import logging
 import time
 import threading
+import logging
+import time
+import threading
 from concurrent import futures
+from typing import Dict, List, Optional, Tuple
+from datetime import datetime, timedelta
+import json
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timedelta
 import json
@@ -26,50 +32,92 @@ except ImportError:
 
 
 # === Utility: connect to sustainability signals ===
+import consolidation_engine_pb2 as pb2
+import consolidation_engine_pb2_grpc as pb2_grpc
+from signals_pb2 import LocationRequest, ZoneRequest  
+import signals_pb2_grpc as signals_pb2_grpc  
+
+# Optional: grpc_reflection for debugging with grpcurl
+try:
+    from grpc_reflection.v1alpha import reflection
+    REFLECTION_AVAILABLE = True
+except ImportError:
+    REFLECTION_AVAILABLE = False
+    print("Warning: grpc_reflection not available. Service will run without reflection support.")
+
+
+# === Utility: connect to sustainability signals ===
 def _get_signals_stub():
     addr = os.getenv(
         "SUSTAINABILITY_SIGNALS_ADDR",
-        "sustainability-signals.greenscale.svc.cluster.local:50053",
+        "localhost:50053",  # Local dev. Use sustainability-signals.greenscale.svc.cluster.local:50053 for K8s
     )
     channel = grpc.insecure_channel(addr)
     return signals_pb2_grpc.SustainabilitySignalsStub(channel)
 
 
 # === Prometheus metrics ===
-RPC_REQUESTS = Counter("consolidation_engine_rpc_requests_total", "Total RPC requests", ["method"])
+RPC_REQUESTS = Counter("consolidation_engine_rpc_requests_total", "Total RPC requests", ["method", "status"])
+RPC_ERRORS = Counter("consolidation_engine_rpc_errors_total", "Total RPC errors", ["method", "error_type"])
 RPC_LATENCY = Histogram("consolidation_engine_rpc_latency_seconds", "RPC latency", ["method"])
 CARBON_INTENSITY = Gauge("consolidation_engine_last_carbon_g_per_kwh", "Last observed carbon intensity")
 ZONE_TEMPERATURE = Gauge("consolidation_engine_last_zone_temperature_c", "Last zone temperature")
 CLUSTER_CPU = Gauge("consolidation_engine_cluster_cpu_utilization_ratio", "Cluster CPU utilization")
 CLUSTER_MEMORY = Gauge("consolidation_engine_cluster_memory_utilization_ratio", "Cluster memory utilization")
-CONSOLIDATIONS_EXECUTED = Counter("consolidation_engine_consolidations_total", "Total consolidations executed")
+CONSOLIDATIONS_EXECUTED = Counter("consolidation_engine_consolidations_total", "Total consolidations executed", ["status"])
+CONSOLIDATIONS_FAILED = Counter("consolidation_engine_consolidations_failed_total", "Total failed consolidations", ["reason"])
 ENERGY_SAVED_KWH = Counter("consolidation_engine_energy_saved_kwh", "Estimated energy saved")
 COST_SAVED_USD = Counter("consolidation_engine_cost_saved_usd", "Estimated cost saved")
+INTEGRATION_HEALTH = Gauge("consolidation_engine_integration_health", "Integration health status", ["service"])
+PROMETHEUS_QUERY_FAILURES = Counter("consolidation_engine_prometheus_query_failures_total", "Prometheus query failures")
+DECISION_ENGINE_TRIGGERS = Counter("consolidation_engine_decision_engine_triggers_total", "Triggers from Decision Engine")
+PLACEMENT_NOTIFICATIONS = Counter("consolidation_engine_placement_notifications_total", "Placement notifications received")
 
 
 def _start_metrics_server():
+    """Start the Prometheus metrics HTTP server."""
     """Start the Prometheus metrics HTTP server."""
     mport = int(os.getenv("METRICS_PORT", "9000"))
     start_http_server(mport)
     logging.info("ConsolidationEngine metrics server on :%d", mport)
 
 
-def _query_prometheus(promql: str) -> float | None:
-    """Query Prometheus for metrics."""
+def _query_prometheus(promql: str, max_retries: int = 3) -> float | None:
+    """Query Prometheus for metrics with retry logic."""
     base = os.getenv(
         "PROMETHEUS_BASE_URL",
-        "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090",
+        "http://localhost:9090",  # Local Docker. Use http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090 for K8s
     )
-    try:
-        r = requests.get(f"{base}/api/v1/query", params={"query": promql}, timeout=3)
-        r.raise_for_status()
-        data = r.json()["data"]["result"]
-        if not data:
+    
+    for attempt in range(max_retries):
+        try:
+            r = requests.get(f"{base}/api/v1/query", params={"query": promql}, timeout=5)
+            r.raise_for_status()
+            data = r.json()["data"]["result"]
+            if not data:
+                return None
+            
+            # Update integration health on success
+            INTEGRATION_HEALTH.labels(service="prometheus").set(1)
+            return float(data[0]["value"][1])
+            
+        except (requests.Timeout, requests.ConnectionError) as e:
+            PROMETHEUS_QUERY_FAILURES.inc()
+            if attempt < max_retries - 1:
+                wait_time = 2 ** attempt  # Exponential backoff
+                logging.warning(f"Prometheus query failed (attempt {attempt + 1}/{max_retries}), retrying in {wait_time}s: {e}")
+                time.sleep(wait_time)
+            else:
+                logging.error(f"Prometheus query failed after {max_retries} attempts: {e}")
+                INTEGRATION_HEALTH.labels(service="prometheus").set(0)
+                return None
+        except Exception as e:
+            PROMETHEUS_QUERY_FAILURES.inc()
+            logging.warning("Prometheus query failed: %s", e)
+            INTEGRATION_HEALTH.labels(service="prometheus").set(0)
             return None
-        return float(data[0]["value"][1])
-    except Exception as e:
-        logging.warning("Prometheus query failed: %s", e)
-        return None
+    
+    return None
 
 
 def _get_node_metrics() -> Dict[str, Dict[str, float]]:
@@ -102,19 +150,37 @@ def _get_node_metrics() -> Dict[str, Dict[str, float]]:
     return node_metrics
 
 
-def _query_prometheus_multi(promql: str) -> List[Dict]:
-    """Query Prometheus for multi-value metrics."""
+def _query_prometheus_multi(promql: str, max_retries: int = 3) -> List[Dict]:
+    """Query Prometheus for multi-value metrics with retry logic."""
     base = os.getenv(
         "PROMETHEUS_BASE_URL",
-        "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090",
+        "http://localhost:9090",  # Local Docker. Use http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090 for K8s
     )
-    try:
-        r = requests.get(f"{base}/api/v1/query", params={"query": promql}, timeout=3)
-        r.raise_for_status()
-        return r.json()["data"]["result"]
-    except Exception as e:
-        logging.warning("Prometheus query failed: %s", e)
-        return []
+    
+    for attempt in range(max_retries):
+        try:
+            r = requests.get(f"{base}/api/v1/query", params={"query": promql}, timeout=5)
+            r.raise_for_status()
+            INTEGRATION_HEALTH.labels(service="prometheus").set(1)
+            return r.json()["data"]["result"]
+            
+        except (requests.Timeout, requests.ConnectionError) as e:
+            PROMETHEUS_QUERY_FAILURES.inc()
+            if attempt < max_retries - 1:
+                wait_time = 2 ** attempt
+                logging.warning(f"Prometheus multi-query failed (attempt {attempt + 1}/{max_retries}), retrying in {wait_time}s: {e}")
+                time.sleep(wait_time)
+            else:
+                logging.error(f"Prometheus multi-query failed after {max_retries} attempts: {e}")
+                INTEGRATION_HEALTH.labels(service="prometheus").set(0)
+                return []
+        except Exception as e:
+            PROMETHEUS_QUERY_FAILURES.inc()
+            logging.warning("Prometheus multi-query failed: %s", e)
+            INTEGRATION_HEALTH.labels(service="prometheus").set(0)
+            return []
+    
+    return []
 
 
 def _analyze_consolidation_opportunities(
@@ -185,6 +251,24 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
         self.periodic_thread = None
         self.running = False
         
+        # Track recent placements from Decision Engine to avoid conflicts
+        self.recent_placements = {}  # {node_name: timestamp}
+        self.placement_cooldown_seconds = int(os.getenv("PLACEMENT_COOLDOWN_SECONDS", "300"))  # 5 minutes
+        
+        # Track last consolidation time to prevent too frequent consolidations
+        self.last_consolidation_time = None
+        self.consolidation_cooldown_seconds = int(os.getenv("CONSOLIDATION_COOLDOWN_SECONDS", "600"))  # 10 minutes
+        
+        # Integration status
+        self.decision_engine_integration_enabled = os.getenv("DECISION_ENGINE_INTEGRATION", "true").lower() == "true"
+        
+        logging.info(
+            f"ConsolidationEngine initialized: "
+            f"placement_cooldown={self.placement_cooldown_seconds}s, "
+            f"consolidation_cooldown={self.consolidation_cooldown_seconds}s, "
+            f"decision_engine_integration={self.decision_engine_integration_enabled}"
+        )
+        
     def start_periodic_analysis(self):
         """Start periodic consolidation analysis."""
         self.running = True
@@ -246,7 +330,11 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
             
             # Update metrics
             if success:
-                CONSOLIDATIONS_EXECUTED.inc()
+                CONSOLIDATIONS_EXECUTED.labels(status="success").inc()
+                self.last_consolidation_time = datetime.now()
+            else:
+                CONSOLIDATIONS_EXECUTED.labels(status="failed").inc()
+                CONSOLIDATIONS_FAILED.labels(reason="execution_error").inc()
             
         except Exception as e:
             logging.error("Consolidation execution failed: %s", e)
@@ -379,14 +467,88 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
             
             time.sleep(interval)
     
+    def NotifyPlacement(self, request, context):
+        """Notify consolidation engine of new pod placement from Decision Engine.
+        
+        This prevents consolidating nodes that just received new pods.
+        """
+        RPC_REQUESTS.labels(method="NotifyPlacement", status="success").inc()
+        PLACEMENT_NOTIFICATIONS.inc()
+        
+        try:
+            node_name = request.node_name
+            self.recent_placements[node_name] = datetime.now()
+            
+            # Clean up old placements
+            cutoff_time = datetime.now() - timedelta(seconds=self.placement_cooldown_seconds)
+            self.recent_placements = {
+                node: ts for node, ts in self.recent_placements.items()
+                if ts > cutoff_time
+            }
+            
+            logging.info(f"Recorded placement on {node_name}, cooldown until {datetime.now() + timedelta(seconds=self.placement_cooldown_seconds)}")
+            
+            return pb2.ConsolidationStatus(
+                success=True,
+                message=f"Placement recorded for {node_name}",
+                affected_nodes=[node_name]
+            )
+        except Exception as e:
+            logging.error(f"Failed to record placement: {e}")
+            RPC_ERRORS.labels(method="NotifyPlacement", error_type="internal").inc()
+            return pb2.ConsolidationStatus(
+                success=False,
+                message=f"Failed to record placement: {e}",
+                affected_nodes=[]
+            )
+    
+    def GetConsolidationStatus(self, request, context):
+        """Get current consolidation status for Decision Engine coordination."""
+        RPC_REQUESTS.labels(method="GetConsolidationStatus", status="success").inc()
+        
+        try:
+            # Check if consolidation is in cooldown
+            in_cooldown = False
+            if self.last_consolidation_time:
+                time_since_last = (datetime.now() - self.last_consolidation_time).total_seconds()
+                in_cooldown = time_since_last < self.consolidation_cooldown_seconds
+            
+            # Get nodes in cooldown from recent placements
+            cutoff_time = datetime.now() - timedelta(seconds=self.placement_cooldown_seconds)
+            nodes_in_cooldown = [
+                node for node, ts in self.recent_placements.items()
+                if ts > cutoff_time
+            ]
+            
+            message = f"Consolidation {'in cooldown' if in_cooldown else 'ready'}. "
+            message += f"{len(nodes_in_cooldown)} nodes in placement cooldown."
+            
+            return pb2.ConsolidationStatus(
+                success=True,
+                message=message,
+                affected_nodes=nodes_in_cooldown
+            )
+        except Exception as e:
+            logging.error(f"Failed to get consolidation status: {e}")
+            RPC_ERRORS.labels(method="GetConsolidationStatus", error_type="internal").inc()
+            return pb2.ConsolidationStatus(
+                success=False,
+                message=f"Error: {e}",
+                affected_nodes=[]
+            )
+    
     def TriggerConsolidation(self, request, context):
         """Handles consolidation trigger requests."""
-        RPC_REQUESTS.labels("TriggerConsolidation").inc()
+        RPC_REQUESTS.labels(method="TriggerConsolidation", status="success").inc()
         with RPC_LATENCY.labels("TriggerConsolidation").time():
             logging.info("Consolidation triggered (dry_run=%s)", request.dry_run)
 
+
             location = os.getenv("DEFAULT_LOCATION", "local")
             zone = os.getenv("DEFAULT_ZONE", "z0")
+            carbon_intensity = 0
+            temperature = 0
+            
             carbon_intensity = 0
             temperature = 0
             
@@ -398,13 +560,17 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                 temperature = th.temperature_c
                 CARBON_INTENSITY.set(carbon_intensity)
                 ZONE_TEMPERATURE.set(temperature)
+                INTEGRATION_HEALTH.labels(service="signals").set(1)
                 message = (
+                    f"Consolidation analysis complete: {carbon_intensity:.1f} gCO2/kWh, "
+                    f"{temperature:.1f}°C @ {zone}"
                     f"Consolidation analysis complete: {carbon_intensity:.1f} gCO2/kWh, "
                     f"{temperature:.1f}°C @ {zone}"
                 )
             except Exception as e:
                 logging.warning("Failed to fetch sustainability signals: %s", e)
-                RPC_REQUESTS.labels("TriggerConsolidation_error").inc()
+                INTEGRATION_HEALTH.labels(service="signals").set(0)
+                RPC_ERRORS.labels(method="TriggerConsolidation", error_type="signals_unavailable").inc()
                 message = "Consolidation analysis complete (signals unavailable)"
 
             # Query cluster CPU/memory utilization
@@ -413,7 +579,14 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
             cpu = _query_prometheus(cpu_q)
             mem = _query_prometheus(mem_q)
 
+            # Query cluster CPU/memory utilization
+            cpu_q = '1 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m]))'
+            mem_q = '1 - (sum(node_memory_MemAvailable_bytes)/sum(node_memory_MemTotal_bytes))'
+            cpu = _query_prometheus(cpu_q)
+            mem = _query_prometheus(mem_q)
+
             if cpu is not None:
+                CLUSTER_CPU.set(cpu)
                 CLUSTER_CPU.set(cpu)
             if mem is not None:
                 CLUSTER_MEMORY.set(mem)
@@ -434,6 +607,34 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
             nodes_to_consolidate, target_nodes = _analyze_consolidation_opportunities(
                 node_metrics, carbon_intensity, temperature
             )
+            
+            # Filter out nodes in placement cooldown
+            if self.decision_engine_integration_enabled:
+                cutoff_time = datetime.now() - timedelta(seconds=self.placement_cooldown_seconds)
+                protected_nodes = [
+                    node for node, ts in self.recent_placements.items()
+                    if ts > cutoff_time
+                ]
+                
+                if protected_nodes:
+                    original_count = len(nodes_to_consolidate)
+                    nodes_to_consolidate = [n for n in nodes_to_consolidate if n not in protected_nodes]
+                    target_nodes = [n for n in target_nodes if n not in protected_nodes]
+                    
+                    if original_count > len(nodes_to_consolidate):
+                        logging.info(
+                            f"Protected {original_count - len(nodes_to_consolidate)} nodes from consolidation "
+                            f"due to recent placements: {protected_nodes}"
+                        )
+            
+            # Check consolidation cooldown
+            if self.last_consolidation_time and not request.dry_run:
+                time_since_last = (datetime.now() - self.last_consolidation_time).total_seconds()
+                if time_since_last < self.consolidation_cooldown_seconds:
+                    remaining = self.consolidation_cooldown_seconds - time_since_last
+                    logging.info(f"Consolidation in cooldown, {remaining:.0f}s remaining")
+                    message += f" | Consolidation in cooldown ({remaining:.0f}s remaining)"
+                    nodes_to_consolidate = []
             
             # Apply zone-aware adjustments
             if zone_temps and nodes_to_consolidate:
@@ -483,10 +684,22 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                 message=message,
                 affected_nodes=affected_nodes,
             )
+            return pb2.ConsolidationStatus(
+                success=True,
+                message=message,
+                affected_nodes=affected_nodes,
+            )
 
 
 # === Main Entrypoint ===
+# === Main Entrypoint ===
 def serve():
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+    
+    logging.info("Starting ConsolidationEngine...")
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
@@ -496,7 +709,25 @@ def serve():
     _start_metrics_server()
 
     port = int(os.getenv("PORT", "50052"))
+
+    port = int(os.getenv("PORT", "50052"))
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
+    
+    # Create servicer and start periodic analysis
+    servicer = ConsolidationEngineServicer()
+    pb2_grpc.add_ConsolidationEngineServicer_to_server(servicer, server)
+    
+    # Enable gRPC reflection if available (optional, for debugging)
+    if REFLECTION_AVAILABLE:
+        SERVICE_NAMES = (
+            pb2.DESCRIPTOR.services_by_name['ConsolidationEngine'].full_name,
+            reflection.SERVICE_NAME,
+        )
+        reflection.enable_server_reflection(SERVICE_NAMES, server)
+        logging.info("gRPC reflection enabled for debugging")
+    else:
+        logging.info("gRPC reflection not available - service running without reflection")
+
     
     # Create servicer and start periodic analysis
     servicer = ConsolidationEngineServicer()
@@ -519,7 +750,18 @@ def serve():
     # Start periodic consolidation analysis
     servicer.start_periodic_analysis()
     
+    
+    # Start periodic consolidation analysis
+    servicer.start_periodic_analysis()
+    
     server.start()
+    
+    try:
+        server.wait_for_termination()
+    except KeyboardInterrupt:
+        logging.info("Shutting down ConsolidationEngine...")
+        servicer.stop_periodic_analysis()
+        server.stop(0)
     
     try:
         server.wait_for_termination()
