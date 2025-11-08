@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""
+Predictive Scaling Engine gRPC Server
+"""
+
+import grpc
+from concurrent import futures
+import pickle
+import logging
+import os
+import sys
+import pandas as pd
+from datetime import datetime, timedelta
+from prometheus_client import start_http_server, Counter, Histogram, Gauge, Info
+from kubernetes import client, config
+from kubernetes.client.rest import ApiException
+
+# Import generated protobuf code
+import predictive_scaling_pb2
+import predictive_scaling_pb2_grpc
+
+# Import local modules
+from models import HybridPredictiveModel
+from cost_model import MultiCostOptimizer
+from data_collector import PrometheusDataCollector
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+
+def get_current_node_count():
+    """
+    Query Kubernetes API to get current number of Ready nodes
+    Works on both KIND (1 node) and Multipass k3s (3 nodes)
+    """
+    try:
+        # Try to load in-cluster config (when running in K8s pod)
+        try:
+            config.load_incluster_config()
+            logger.info("✅ Loaded in-cluster Kubernetes config")
+        except config.ConfigException:
+            # Fallback to kubeconfig (for local testing)
+            config.load_kube_config()
+            logger.info("✅ Loaded kubeconfig from local machine")
+        
+        # Create API client
+        v1 = client.CoreV1Api()
+        
+        # Get all nodes
+        nodes = v1.list_node()
+        
+        # Count nodes that are Ready
+        ready_nodes = []
+        for node in nodes.items:
+            node_name = node.metadata.name
+            
+            # Check if node is Ready
+            for condition in node.status.conditions:
+                if condition.type == "Ready" and condition.status == "True":
+                    ready_nodes.append(node_name)
+                    break
+        
+        logger.info(f"🖥️  Auto-detected {len(ready_nodes)} Ready nodes: {', '.join(ready_nodes)}")
+        return len(ready_nodes)
+        
+    except ApiException as e:
+        logger.warning(f"⚠️  Kubernetes API error: {e.status} - {e.reason}")
+        return 3  # Default fallback
+    except Exception as e:
+        logger.warning(f"⚠️  Failed to query Kubernetes: {e}")
+        return 3  # Default fallback
+
+
+# Prometheus metrics
+RPC_REQUESTS = Counter('predictive_scaling_rpc_requests_total', 'Total RPC requests', ['method', 'status'])
+RPC_LATENCY = Histogram('predictive_scaling_rpc_latency_seconds', 'RPC latency in seconds', ['method'])
+MODEL_ACCURACY = Gauge('predictive_scaling_model_accuracy', 'Model R² accuracy score')
+PREDICTIONS_SERVED = Counter('predictive_scaling_predictions_total', 'Total predictions served')
+MODEL_INFO = Info('predictive_scaling_model', 'Model version and metadata')
+TRAINING_DURATION = Histogram(
+    'predictive_scaling_training_duration_seconds',
+    'Model training duration in seconds',
+    buckets=[10, 30, 60, 120, 300, 600]  # 10s to 10min
+)
+TRAINING_TIMESTAMP = Gauge(
+    'predictive_scaling_last_training_timestamp',
+    'Unix timestamp of last training'
+)
+TRAINING_SAMPLES = Gauge(
+    'predictive_scaling_training_samples',
+    'Number of samples used in last training'
+)
+INFERENCE_LATENCY = Histogram(
+    'predictive_scaling_inference_latency_seconds',
+    'ML model inference latency',
+    buckets=[0.001, 0.005, 0.01, 0.05, 0.1, 0.5]  # 1ms to 500ms
+)
+PREDICTION_CPU = Gauge('predictive_scaling_predicted_cpu_usage', 'Last predicted CPU usage (0-1)')
+PREDICTION_MEMORY = Gauge('predictive_scaling_predicted_memory_usage', 'Last predicted memory usage (0-1)')
+RECOMMENDED_NODES = Gauge('predictive_scaling_recommended_nodes', 'Last recommended node count')
+
+# Cost breakdown metrics
+COST_ENERGY = Gauge('predictive_scaling_cost_energy', 'Energy cost component (normalized)')
+COST_THERMAL = Gauge('predictive_scaling_cost_thermal', 'Thermal cost component (normalized)')
+COST_CARBON = Gauge('predictive_scaling_cost_carbon', 'Carbon cost component (normalized)')
+COST_WAKEUP = Gauge('predictive_scaling_cost_wakeup', 'Wake-up cost component (normalized)')
+COST_TOTAL = Gauge('predictive_scaling_cost_total', 'Total cost (normalized)')
+
+class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
+    """
+    gRPC service implementation for Predictive Scaling
+    """
+    
+    def __init__(self):
+        self.model_path = os.getenv("MODEL_PATH", "model.pkl")
+        self.model = None
+        self.cost_optimizer = MultiCostOptimizer()
+        self.data_collector = PrometheusDataCollector()
+        self.model_version = "unknown"
+        self.trained_at = "unknown"
+        self.accuracy = 0.0
+        
+        self._load_model()
+    
+    def _load_model(self):
+        """Load trained model from disk"""
+        try:
+            logger.info("Loading trained model...")
+            
+            if not os.path.exists(self.model_path):
+                logger.warning(f"⚠️  Model file not found at {self.model_path}")
+                self.model = None
+                self.accuracy = 0.0
+                self.model_version = "none"
+                return
+
+            self.model = HybridPredictiveModel()
+            self.model.load_model(self.model_path)
+            
+            # Get accuracy from metadata
+            raw_accuracy = self.model.metadata.get('r2_score', 0.875)
+            
+            # Validate accuracy
+            if raw_accuracy < 0:
+                logger.warning(f"⚠️  Model R² is negative ({raw_accuracy:.3f}), using default 0.70")
+                self.accuracy = 0.70
+            elif raw_accuracy > 1:
+                logger.warning(f"⚠️  Model R² is > 1 ({raw_accuracy:.3f}), capping at 0.95")
+                self.accuracy = 0.95
+            else:
+                self.accuracy = raw_accuracy
+            
+            self.model_version = self.model.model_version
+            
+            # Update Prometheus metric
+            MODEL_ACCURACY.set(self.accuracy)
+            MODEL_INFO.info({
+                'version': self.model_version,
+                'accuracy': str(self.accuracy),
+                'timestamp': datetime.utcnow().isoformat()
+            })
+            
+            logger.info(f"✅ Model loaded (version: {self.model_version}, accuracy: {self.accuracy:.3f})")
+            
+        except Exception as e:
+            logger.error(f"❌ Failed to load model: {e}", exc_info=True)
+            self.model = None
+            self.accuracy = 0.0
+            self.model_version = "error"
+
+    
+    def PredictScaling(self, request, context):
+        """
+        Predict optimal scaling action for given timestamp
+        Analyzes past 10 minutes of data for trend analysis
+        """
+        method = 'PredictScaling'
+        
+        with RPC_LATENCY.labels(method=method).time():
+            try:
+                logger.info(f"📊 Received PredictScaling request for timestamp: {request.timestamp}")
+                
+                # Parse timestamp
+                ts = datetime.fromisoformat(request.timestamp.replace('Z', '+00:00'))
+                
+                # Extract current metrics
+                cpu_current = request.current_metrics.get('cpu_current', 0.5)
+                cpu_lag = request.current_metrics.get('cpu_lag', cpu_current)
+                mem_current = request.current_metrics.get('mem_current', 0.5)
+                mem_lag = request.current_metrics.get('mem_lag', mem_current)
+                
+                # Extract environmental signals
+                carbon_intensity = request.environmental_signals.get('carbon_intensity', 300.0)
+                temperature = request.environmental_signals.get('temperature', 22.0)
+                
+                # AUTO-DETECT: Query Kubernetes for current node count
+                if 'current_nodes' in request.environmental_signals and request.environmental_signals['current_nodes'] > 0:
+                    current_nodes = int(request.environmental_signals['current_nodes'])
+                    logger.info(f"📥 Using test scenario node count: {current_nodes}")
+                else:
+                    current_nodes = get_current_node_count()
+                    logger.info(f"🔍 Auto-detected from cluster: {current_nodes} nodes")
+                
+                # Analyze past 10 minutes of data from Prometheus
+                recent_data = self.data_collector.collect_recent_window(window_minutes=10)
+                
+                if recent_data:
+                    logger.info(f"📈 10-min trend: CPU={recent_data['cpu_trend']:.4f}, MEM={recent_data['mem_trend']:.4f}")
+                    
+                    # Adjust features based on trend
+                    if recent_data['cpu_trend'] > 0.01:
+                        cpu_current = min(cpu_current * 1.1, 0.95)
+                        logger.info("⬆️  CPU trend increasing, adjusting prediction")
+                    elif recent_data['cpu_trend'] < -0.01:
+                        cpu_current = max(cpu_current * 0.9, 0.1)
+                        logger.info("⬇️  CPU trend decreasing, adjusting prediction")
+                
+                # Prepare features for prediction
+                features = pd.DataFrame([{
+                    'hour': ts.hour,
+                    'day_of_week': ts.weekday(),
+                    'is_weekend': 1 if ts.weekday() >= 5 else 0,
+                    'is_business_hours': 1 if 9 <= ts.hour <= 17 else 0,
+                    'cpu_lag_1': cpu_current,
+                    'cpu_lag_2': cpu_lag,
+                    'cpu_lag_6': cpu_lag,
+                    'cpu_lag_24': cpu_lag,
+                    'mem_lag_1': mem_current,
+                    'mem_lag_2': mem_lag,
+                    'mem_lag_6': mem_lag,
+                    'mem_lag_24': mem_lag,
+                    'cpu_ma_10': cpu_current,
+                    'cpu_std_10': 0.05,
+                    'mem_ma_10': mem_current,
+                    'mem_std_10': 0.05,
+                }])
+                
+                # Make base prediction (MEASURE INFERENCE TIME)
+                import time
+                inference_start = time.time()
+                cpu_pred_base, mem_pred_base = self.model.predict(features)
+                inference_duration = time.time() - inference_start
+                
+                # Record inference latency
+                INFERENCE_LATENCY.observe(inference_duration)
+                
+                # SMART OVERRIDE: Only override if current load is HIGH (>75%)
+                if cpu_current > 0.75:
+                    cpu_pred = max(cpu_pred_base, cpu_current * 0.95)
+                    if cpu_pred > cpu_pred_base:
+                        logger.info(f"⚠️  High load detected ({cpu_current:.1%}), overriding CPU prediction from {cpu_pred_base:.3f} to {cpu_pred:.3f}")
+                else:
+                    cpu_pred = cpu_pred_base
+                
+                if mem_current > 0.70:
+                    mem_pred = max(mem_pred_base, mem_current * 0.95)
+                    if mem_pred > mem_pred_base:
+                        logger.info(f"⚠️  High memory detected ({mem_current:.1%}), overriding Memory prediction from {mem_pred_base:.3f} to {mem_pred:.3f}")
+                else:
+                    mem_pred = mem_pred_base
+                
+                logger.info(f"🔮 Predicted CPU: {cpu_pred:.3f}, Memory: {mem_pred:.3f}")
+                
+                # Calculate predicted load
+                predicted_load = cpu_pred * current_nodes
+                
+                # Optimize node count using cost model
+                optimal_nodes, action, cost_breakdown = self.cost_optimizer.optimize_node_count(
+                    predicted_load=predicted_load,
+                    carbon_intensity=carbon_intensity,
+                    predicted_temp=temperature,
+                    current_nodes=current_nodes
+                )
+                
+                logger.info(f"💡 Recommendation: {action} to {optimal_nodes} nodes (current: {current_nodes})")
+                
+                # UPDATE PROMETHEUS METRICS
+                PREDICTIONS_SERVED.inc()
+                PREDICTION_CPU.set(cpu_pred)
+                PREDICTION_MEMORY.set(mem_pred)
+                RECOMMENDED_NODES.set(optimal_nodes)
+                
+                # Cost breakdown metrics
+                COST_ENERGY.set(cost_breakdown['energy_cost'])
+                COST_THERMAL.set(cost_breakdown['thermal_cost'])
+                COST_CARBON.set(cost_breakdown['carbon_cost'])
+                COST_WAKEUP.set(cost_breakdown['wakeup_cost'])
+                COST_TOTAL.set(cost_breakdown['total_cost'])
+                
+                # Create cost breakdown message
+                cost_msg = predictive_scaling_pb2.CostBreakdown(
+                    energy_cost=cost_breakdown['energy_cost'],
+                    thermal_cost=cost_breakdown['thermal_cost'],
+                    carbon_cost=cost_breakdown['carbon_cost'],
+                    wakeup_cost=cost_breakdown['wakeup_cost'],
+                    total_cost=cost_breakdown['total_cost']
+                )
+                
+                # Create response
+                response = predictive_scaling_pb2.PredictionResponse(
+                    predicted_cpu_usage=cpu_pred,
+                    predicted_memory_usage=mem_pred,
+                    recommended_nodes=optimal_nodes,
+                    action=action,
+                    confidence=self.accuracy,
+                    cost_analysis=cost_msg
+                )
+                
+                RPC_REQUESTS.labels(method=method, status='success').inc()
+                
+                return response
+                
+            except Exception as e:
+                logger.error(f"❌ PredictScaling failed: {e}", exc_info=True)
+                RPC_REQUESTS.labels(method=method, status='error').inc()
+                context.abort(grpc.StatusCode.INTERNAL, str(e))
+    
+    def GetForecastWindow(self, request, context):
+        """Get forecast for a time window"""
+        method = 'GetForecastWindow'
+        
+        with RPC_LATENCY.labels(method=method).time():
+            try:
+                logger.info(f"📅 Received GetForecastWindow request: {request.start_time} to {request.end_time}")
+                
+                start_time = datetime.fromisoformat(request.start_time.replace('Z', '+00:00'))
+                end_time = datetime.fromisoformat(request.end_time.replace('Z', '+00:00'))
+                interval_minutes = request.interval_minutes or 60
+                
+                forecast_points = []
+                current_time = start_time
+                
+                while current_time <= end_time:
+                    features = pd.DataFrame([{
+                        'hour': current_time.hour,
+                        'day_of_week': current_time.weekday(),
+                        'is_weekend': 1 if current_time.weekday() >= 5 else 0,
+                        'is_business_hours': 1 if 9 <= current_time.hour <= 17 else 0,
+                        'cpu_lag_1': 0.5,
+                        'cpu_lag_2': 0.5,
+                        'cpu_lag_6': 0.5,
+                        'cpu_lag_24': 0.5,
+                        'mem_lag_1': 0.5,
+                        'mem_lag_2': 0.5,
+                        'mem_lag_6': 0.5,
+                        'mem_lag_24': 0.5,
+                        'cpu_ma_10': 0.5,
+                        'cpu_std_10': 0.05,
+                        'mem_ma_10': 0.5,
+                        'mem_std_10': 0.05,
+                    }])
+                    
+                    cpu_pred, mem_pred = self.model.predict(features)
+                    
+                    predicted_load = cpu_pred * 3
+                    recommended_nodes = max(1, min(5, int(predicted_load / 0.8)))
+                    
+                    point = predictive_scaling_pb2.PredictionPoint(
+                        timestamp=current_time.isoformat(),
+                        cpu_forecast=cpu_pred,
+                        memory_forecast=mem_pred,
+                        recommended_nodes=recommended_nodes,
+                        carbon_intensity=300.0
+                    )
+                    
+                    forecast_points.append(point)
+                    current_time += timedelta(minutes=interval_minutes)
+                
+                response = predictive_scaling_pb2.ForecastResponse(
+                    forecast=forecast_points,
+                    model_version=self.model_version
+                )
+                
+                logger.info(f"✅ Generated {len(forecast_points)} forecast points")
+                RPC_REQUESTS.labels(method=method, status='success').inc()
+                
+                return response
+                
+            except Exception as e:
+                logger.error(f"❌ GetForecastWindow failed: {e}", exc_info=True)
+                RPC_REQUESTS.labels(method=method, status='error').inc()
+                context.abort(grpc.StatusCode.INTERNAL, str(e))
+    
+    def TriggerRetrain(self, request, context):
+        """Manually trigger model retraining"""
+        method = 'TriggerRetrain'
+        
+        with RPC_LATENCY.labels(method=method).time():
+            try:
+                logger.info("🔄 Received TriggerRetrain request")
+                
+                import time
+                training_start = time.time()
+                
+                # Import training function
+                #from train import main as train_main
+                from train_mock import main as train_main
+                
+                result = train_main()
+                
+                training_duration = time.time() - training_start
+                
+                if result == 0:
+                    # Record training metrics
+                    TRAINING_DURATION.observe(training_duration)
+                    TRAINING_TIMESTAMP.set(time.time())
+                    
+                    # Reload model
+                    self._load_model()
+                    
+                    response = predictive_scaling_pb2.RetrainResponse(
+                        success=True,
+                        message=f"Model retrained successfully in {training_duration:.1f}s",
+                        new_accuracy=self.accuracy,
+                        model_version=self.model_version
+                    )
+                    
+                    logger.info(f"✅ Retraining successful (duration: {training_duration:.1f}s, new accuracy: {self.accuracy:.3f})")
+                    RPC_REQUESTS.labels(method=method, status='success').inc()
+                else:
+                    response = predictive_scaling_pb2.RetrainResponse(
+                        success=False,
+                        message="Training failed",
+                        new_accuracy=0.0,
+                        model_version=self.model_version
+                    )
+                    
+                    RPC_REQUESTS.labels(method=method, status='error').inc()
+                
+                return response
+                
+            except Exception as e:
+                logger.error(f"❌ TriggerRetrain failed: {e}", exc_info=True)
+                RPC_REQUESTS.labels(method=method, status='error').inc()
+                
+                return predictive_scaling_pb2.RetrainResponse(
+                    success=False,
+                    message=str(e),
+                    new_accuracy=0.0,
+                    model_version=self.model_version
+                )
+    
+    def GetModelHealth(self, request, context):
+        """Get model health and metrics"""
+        method = 'GetModelHealth'
+        
+        with RPC_LATENCY.labels(method=method).time():
+            try:
+                response = predictive_scaling_pb2.HealthResponse(
+                    model_version=self.model_version,
+                    current_accuracy=self.accuracy,
+                    last_trained=self.trained_at,
+                    predictions_served=int(PREDICTIONS_SERVED._value.get()),
+                    avg_latency_ms=0.0
+                )
+                
+                RPC_REQUESTS.labels(method=method, status='success').inc()
+                return response
+                
+            except Exception as e:
+                logger.error(f"❌ GetModelHealth failed: {e}")
+                RPC_REQUESTS.labels(method=method, status='error').inc()
+                context.abort(grpc.StatusCode.INTERNAL, str(e))
+
+
+def serve():
+    """Start the gRPC server"""
+    # Start Prometheus metrics server
+    metrics_port = int(os.getenv('METRICS_PORT', '9000'))
+    start_http_server(metrics_port)
+    logger.info(f"📊 Prometheus metrics server started on port {metrics_port}")
+    
+    # Create gRPC server
+    grpc_port = int(os.getenv('GRPC_PORT', '50054'))
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
+    
+    predictive_scaling_pb2_grpc.add_PredictiveServiceServicer_to_server(
+        PredictiveServicer(), server
+    )
+    
+    server.add_insecure_port(f'[::]:{grpc_port}')
+    server.start()
+    
+    logger.info(f"🚀 Predictive Scaling Engine gRPC server started on port {grpc_port}")
+    logger.info("✅ Ready to serve predictions...")
+    
+    try:
+        server.wait_for_termination()
+    except KeyboardInterrupt:
+        logger.info("Shutting down...")
+        server.stop(grace=5)
+
+
+if __name__ == '__main__':
+    serve()

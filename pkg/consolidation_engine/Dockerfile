@@ -21,7 +21,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy compiled proto files from builder
 COPY --from=builder /app/*_pb2.py /app/*_pb2_grpc.py ./
 # Copy application code
-COPY server.py ./
+# COPY server.py ./
+COPY *.py .
 
 EXPOSE 50051
 CMD ["python", "server.py"]

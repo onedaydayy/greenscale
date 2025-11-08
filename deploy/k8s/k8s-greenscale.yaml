@@ -73,6 +73,8 @@ spec:
               value: "50052"
             - name: SUSTAINABILITY_SIGNALS_ADDR
               value: "sustainability-signals.greenscale.svc.cluster.local:50053"
+            - name: PREDICTIVE_SCALING_ADDR
+              value: "predictive-scaling-engine.greenscale.svc.cluster.local:50054"
             - name: DEFAULT_LOCATION
               value: "local"
             - name: DEFAULT_ZONE
@@ -261,3 +263,52 @@ subjects:
   - kind: ServiceAccount
     name: greenscale-controller
     namespace: greenscale
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: predictive-scaling-engine
+  namespace: greenscale
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: predictive-scaling-engine
+  template:
+    metadata:
+      labels:
+        app: predictive-scaling-engine
+    spec:
+      serviceAccountName: predictive-scaling-engine
+      containers:
+        - name: predictive-scaling-engine
+          image: greenscale/predictive-scaling-engine:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 50054
+            - containerPort: 9000
+          env:
+            - name: PROMETHEUS_BASE_URL
+              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
+            - name: GRPC_PORT
+              value: "50054"
+            - name: METRICS_PORT
+              value: "9000"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: predictive-scaling-engine
+  namespace: greenscale
+  labels:
+    app: predictive-scaling-engine
+spec:
+  selector:
+    app: predictive-scaling-engine
+  ports:
+    - name: grpc
+      port: 50054
+      targetPort: 50054
+    - name: metrics
+      port: 9000
+      targetPort: 9000

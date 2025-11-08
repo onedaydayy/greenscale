@@ -1,0 +1,29 @@
+# Python cache and compiled files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Model files
+model.pkl
+
+# Environment and dependency files
+.env
+*.egg-info/
+
+# Jupyter and notebook files
+*.ipynb
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# VS Code
+.vscode/
+
+# Ignore test scripts not to be uploaded
+../../test_consolidation_ml.py
+../../test_extreme_load.py
