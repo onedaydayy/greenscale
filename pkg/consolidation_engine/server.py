@@ -753,8 +753,6 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                 affected_nodes=affected_nodes,
             )
 
-
-# === Main Entrypoint ===
 # === Main Entrypoint ===
 def serve():
     logging.basicConfig(

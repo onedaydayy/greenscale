@@ -1,7 +1,6 @@
 # Local artifacts (kubeconfigs, editor settings, envs)
 k3s-kubeconfig.yaml
 k3s-config.yaml
-k3s-config.yaml
 *.kubeconfig
 .idea/
 .venv/
@@ -12,10 +11,9 @@ k3s-config.yaml
 
 # Documentation 
 **/pkg/consolidation_engine/docs/
+**/pkg/consolidation_engine/README.md
 *.txt
 *.ps1
 __pycache__/
 *.py[cod]
 *.class
-
-/pkg/consolidation_engine/README.md

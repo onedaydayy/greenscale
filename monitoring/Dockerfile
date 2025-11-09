@@ -4,3 +4,4 @@ COPY requirements-exporter.txt .
 RUN pip install --no-cache-dir -r requirements-exporter.txt
 COPY greenscale_exporter.py .
 CMD ["python", "greenscale_exporter.py"]
+

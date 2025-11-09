@@ -323,3 +323,4 @@ subjects:
   - kind: ServiceAccount
     name: greenscale-controller
     namespace: greenscale
+
