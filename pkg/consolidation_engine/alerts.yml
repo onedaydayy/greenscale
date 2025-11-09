@@ -1,0 +1,290 @@
+# Prometheus Alert Rules for Consolidation Engine
+# Deploy to Prometheus with: kubectl apply -f alerts.yml
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: consolidation-engine-alerts
+  namespace: greenscale
+data:
+  consolidation-engine.rules: |
+    groups:
+    - name: consolidation_engine_availability
+      interval: 30s
+      rules:
+      # Service is down
+      - alert: ConsolidationEngineDown
+        expr: up{job="consolidation-engine"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: consolidation-engine
+        annotations:
+          summary: "Consolidation Engine is down"
+          description: "Consolidation Engine has been down for more than 2 minutes."
+          runbook: "Check pod status: kubectl get pods -n greenscale -l app=consolidation-engine"
+      
+      # High error rate
+      - alert: ConsolidationEngineHighErrorRate
+        expr: |
+          (
+            sum(rate(consolidation_engine_rpc_requests_total{status="error"}[5m]))
+            /
+            sum(rate(consolidation_engine_rpc_requests_total[5m]))
+          ) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          component: consolidation-engine
+        annotations:
+          summary: "High error rate in Consolidation Engine"
+          description: "Error rate is {{ $value | humanizePercentage }} over the last 5 minutes."
+          runbook: "Check logs: kubectl logs -n greenscale deploy/consolidation-engine --tail=100"
+      
+      # No requests received
+      - alert: ConsolidationEngineNoRequests
+        expr: |
+          rate(consolidation_engine_rpc_requests_total[10m]) == 0
+        for: 30m
+        labels:
+          severity: info
+          component: consolidation-engine
+        annotations:
+          summary: "Consolidation Engine receiving no requests"
+          description: "No RPC requests received in the last 30 minutes. Service may be idle or not integrated."
+    
+    - name: consolidation_engine_performance
+      interval: 30s
+      rules:
+      # High latency
+      - alert: ConsolidationEngineHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(consolidation_engine_rpc_latency_seconds_bucket[5m])) by (le)
+          ) > 5
+        for: 10m
+        labels:
+          severity: warning
+          component: consolidation-engine
+        annotations:
+          summary: "High latency in Consolidation Engine"
+          description: "P95 latency is {{ $value }}s, exceeding 5s threshold."
+          runbook: "Check Prometheus/Signals connectivity and cluster load."
+      
+      # Very high latency
+      - alert: ConsolidationEngineVeryHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(consolidation_engine_rpc_latency_seconds_bucket[5m])) by (le)
+          ) > 10
+        for: 5m
+        labels:
+          severity: critical
+          component: consolidation-engine
+        annotations:
+          summary: "Very high latency in Consolidation Engine"
+          description: "P95 latency is {{ $value }}s, exceeding 10s threshold."
+          runbook: "Immediate investigation required. Check resource limits and dependencies."
+    
+    - name: consolidation_engine_failures
+      interval: 30s
+      rules:
+      # Consolidation failures
+      - alert: ConsolidationExecutionFailures
+        expr: |
+          rate(consolidation_engine_consolidations_total{status="failed"}[10m]) > 0
+        for: 15m
+        labels:
+          severity: warning
+          component: consolidation-engine
+        annotations:
+          summary: "Consolidation executions are failing"
+          description: "{{ $value | humanize }} consolidations per second are failing."
+          runbook: "Check power management and k8s integration. Review logs for migration errors."
+      
+      # High consolidation failure rate
+      - alert: HighConsolidationFailureRate
+        expr: |
+          (
+            sum(rate(consolidation_engine_consolidations_total{status="failed"}[10m]))
+            /
+            sum(rate(consolidation_engine_consolidations_total[10m]))
+          ) > 0.3
+        for: 10m
+        labels:
+          severity: critical
+          component: consolidation-engine
+        annotations:
+          summary: "High consolidation failure rate"
+          description: "{{ $value | humanizePercentage }} of consolidations are failing."
+          runbook: "Critical issue with consolidation execution. Check all integrations."
+      
+      # Prometheus query failures
+      - alert: PrometheusQueryFailures
+        expr: |
+          rate(consolidation_engine_prometheus_query_failures_total[5m]) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+          component: consolidation-engine
+        annotations:
+          summary: "High Prometheus query failure rate"
+          description: "{{ $value | humanize }} Prometheus queries per second are failing."
+          runbook: "Check Prometheus connectivity and query syntax. Verify PROMETHEUS_BASE_URL."
+    
+    - name: consolidation_engine_integration_health
+      interval: 60s
+      rules:
+      # Integration health check
+      - alert: ConsolidationEngineIntegrationUnhealthy
+        expr: |
+          consolidation_engine_integration_health{service=~"prometheus|signals|power-management"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          component: consolidation-engine
+        annotations:
+          summary: "Integration {{ $labels.service }} is unhealthy"
+          description: "Consolidation Engine cannot connect to {{ $labels.service }}."
+          runbook: "Check {{ $labels.service }} service status and network connectivity."
+      
+      # Multiple integrations down
+      - alert: ConsolidationEngineMultipleIntegrationsDown
+        expr: |
+          count(consolidation_engine_integration_health == 0) > 1
+        for: 5m
+        labels:
+          severity: critical
+          component: consolidation-engine
+        annotations:
+          summary: "Multiple integrations are down"
+          description: "{{ $value }} integrations are unavailable."
+          runbook: "Check cluster networking and service mesh. Verify all GreenScale services are running."
+    
+    - name: consolidation_engine_business_metrics
+      interval: 60s
+      rules:
+      # No energy savings
+      - alert: NoEnergySavings
+        expr: |
+          rate(consolidation_engine_energy_saved_kwh[1h]) == 0
+        for: 6h
+        labels:
+          severity: info
+          component: consolidation-engine
+        annotations:
+          summary: "No energy savings recorded"
+          description: "No energy savings in the last 6 hours. Cluster may be optimally utilized or consolidation is not triggering."
+          runbook: "Review cluster utilization and consolidation thresholds."
+      
+      # Decreasing energy savings trend
+      - alert: DecreasingEnergySavingsTrend
+        expr: |
+          (
+            rate(consolidation_engine_energy_saved_kwh[1h])
+            <
+            rate(consolidation_engine_energy_saved_kwh[1h] offset 24h) * 0.5
+          )
+        for: 3h
+        labels:
+          severity: info
+          component: consolidation-engine
+        annotations:
+          summary: "Energy savings trending down"
+          description: "Energy savings are 50% lower than 24 hours ago."
+          runbook: "Review workload patterns and consolidation effectiveness."
+    
+    - name: consolidation_engine_capacity
+      interval: 30s
+      rules:
+      # High CPU usage
+      - alert: ConsolidationEngineHighCPU
+        expr: |
+          rate(container_cpu_usage_seconds_total{pod=~"consolidation-engine-.*"}[5m]) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+          component: consolidation-engine
+        annotations:
+          summary: "Consolidation Engine high CPU usage"
+          description: "CPU usage is {{ $value | humanizePercentage }} of limit."
+          runbook: "Consider increasing CPU limits or optimizing decision logic."
+      
+      # High memory usage
+      - alert: ConsolidationEngineHighMemory
+        expr: |
+          (
+            container_memory_working_set_bytes{pod=~"consolidation-engine-.*"}
+            /
+            container_spec_memory_limit_bytes{pod=~"consolidation-engine-.*"}
+          ) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+          component: consolidation-engine
+        annotations:
+          summary: "Consolidation Engine high memory usage"
+          description: "Memory usage is {{ $value | humanizePercentage }} of limit."
+          runbook: "Check for memory leaks. Consider increasing memory limits."
+      
+      # Pod restarts
+      - alert: ConsolidationEnginePodRestarts
+        expr: |
+          rate(kube_pod_container_status_restarts_total{pod=~"consolidation-engine-.*"}[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          component: consolidation-engine
+        annotations:
+          summary: "Consolidation Engine pod is restarting"
+          description: "Pod has restarted {{ $value | humanize }} times in the last 15 minutes."
+          runbook: "Check pod logs for crash reasons: kubectl logs -n greenscale deploy/consolidation-engine --previous"
+
+---
+# PrometheusRule CRD (for Prometheus Operator)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: consolidation-engine-alerts
+  namespace: greenscale
+  labels:
+    prometheus: kube-prometheus
+    role: alert-rules
+spec:
+  groups:
+  - name: consolidation_engine
+    interval: 30s
+    rules:
+    # Include all rules from above ConfigMap
+    # This is the Prometheus Operator format
+    - alert: ConsolidationEngineDown
+      expr: up{job="consolidation-engine"} == 0
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: Consolidation Engine is down
+        description: Service unavailable for 2+ minutes
+    
+    - alert: ConsolidationEngineHighErrorRate
+      expr: |
+        sum(rate(consolidation_engine_rpc_requests_total{status="error"}[5m]))
+        / sum(rate(consolidation_engine_rpc_requests_total[5m])) > 0.1
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: High error rate detected
+        description: "Error rate: {{ $value | humanizePercentage }}"
+    
+    - alert: ConsolidationEngineHighLatency
+      expr: |
+        histogram_quantile(0.95,
+          sum(rate(consolidation_engine_rpc_latency_seconds_bucket[5m])) by (le)
+        ) > 5
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: High RPC latency
+        description: "P95 latency: {{ $value }}s"

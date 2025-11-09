@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1a\x63onsolidation_engine.proto\x12\x13\x63onsolidationengine\"\'\n\x14\x43onsolidationRequest\x12\x0f\n\x07\x64ry_run\x18\x01 \x01(\x08\"O\n\x13\x43onsolidationStatus\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x0f\n\x07message\x18\x02 \x01(\t\x12\x16\n\x0e\x61\x66\x66\x65\x63ted_nodes\x18\x03 \x03(\t2\x82\x01\n\x13\x43onsolidationEngine\x12k\n\x14TriggerConsolidation\x12).consolidationengine.ConsolidationRequest\x1a(.consolidationengine.ConsolidationStatusb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1a\x63onsolidation_engine.proto\x12\x13\x63onsolidationengine\"\'\n\x14\x43onsolidationRequest\x12\x0f\n\x07\x64ry_run\x18\x01 \x01(\x08\"O\n\x15PlacementNotification\x12\x11\n\tnode_name\x18\x01 \x01(\t\x12\x10\n\x08pod_name\x18\x02 \x01(\t\x12\x11\n\tnamespace\x18\x03 \x01(\t\"\x0f\n\rStatusRequest\"O\n\x13\x43onsolidationStatus\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x0f\n\x07message\x18\x02 \x01(\t\x12\x16\n\x0e\x61\x66\x66\x65\x63ted_nodes\x18\x03 \x03(\t2\xd3\x02\n\x13\x43onsolidationEngine\x12k\n\x14TriggerConsolidation\x12).consolidationengine.ConsolidationRequest\x1a(.consolidationengine.ConsolidationStatus\x12g\n\x0fNotifyPlacement\x12*.consolidationengine.PlacementNotification\x1a(.consolidationengine.ConsolidationStatus\x12\x66\n\x16GetConsolidationStatus\x12\".consolidationengine.StatusRequest\x1a(.consolidationengine.ConsolidationStatusb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -33,8 +33,12 @@ if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
   _globals['_CONSOLIDATIONREQUEST']._serialized_start=51
   _globals['_CONSOLIDATIONREQUEST']._serialized_end=90
-  _globals['_CONSOLIDATIONSTATUS']._serialized_start=92
-  _globals['_CONSOLIDATIONSTATUS']._serialized_end=171
-  _globals['_CONSOLIDATIONENGINE']._serialized_start=174
-  _globals['_CONSOLIDATIONENGINE']._serialized_end=304
+  _globals['_PLACEMENTNOTIFICATION']._serialized_start=92
+  _globals['_PLACEMENTNOTIFICATION']._serialized_end=171
+  _globals['_STATUSREQUEST']._serialized_start=173
+  _globals['_STATUSREQUEST']._serialized_end=188
+  _globals['_CONSOLIDATIONSTATUS']._serialized_start=190
+  _globals['_CONSOLIDATIONSTATUS']._serialized_end=269
+  _globals['_CONSOLIDATIONENGINE']._serialized_start=272
+  _globals['_CONSOLIDATIONENGINE']._serialized_end=611
 # @@protoc_insertion_point(module_scope)

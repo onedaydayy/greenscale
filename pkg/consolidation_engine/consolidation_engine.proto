@@ -5,11 +5,28 @@ package consolidationengine;
 // The ConsolidationEngine service triggers asynchronous consolidation actions
 // such as pod migrations and node power-downs.
 service ConsolidationEngine {
+  // Trigger consolidation analysis and optionally execute
   rpc TriggerConsolidation (ConsolidationRequest) returns (ConsolidationStatus);
+  
+  // Notify consolidation engine of new pod placement (from Decision Engine)
+  rpc NotifyPlacement (PlacementNotification) returns (ConsolidationStatus);
+  
+  // Get current consolidation status for coordination
+  rpc GetConsolidationStatus (StatusRequest) returns (ConsolidationStatus);
 }
 
 message ConsolidationRequest {
   bool dry_run = 1;
+}
+
+message PlacementNotification {
+  string node_name = 1;
+  string pod_name = 2;
+  string namespace = 3;
+}
+
+message StatusRequest {
+  // Empty for now, can be extended with filters
 }
 
 message ConsolidationStatus {

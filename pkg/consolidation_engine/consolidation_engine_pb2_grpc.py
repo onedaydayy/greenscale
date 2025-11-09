@@ -41,6 +41,16 @@ class ConsolidationEngineStub(object):
                 request_serializer=consolidation__engine__pb2.ConsolidationRequest.SerializeToString,
                 response_deserializer=consolidation__engine__pb2.ConsolidationStatus.FromString,
                 _registered_method=True)
+        self.NotifyPlacement = channel.unary_unary(
+                '/consolidationengine.ConsolidationEngine/NotifyPlacement',
+                request_serializer=consolidation__engine__pb2.PlacementNotification.SerializeToString,
+                response_deserializer=consolidation__engine__pb2.ConsolidationStatus.FromString,
+                _registered_method=True)
+        self.GetConsolidationStatus = channel.unary_unary(
+                '/consolidationengine.ConsolidationEngine/GetConsolidationStatus',
+                request_serializer=consolidation__engine__pb2.StatusRequest.SerializeToString,
+                response_deserializer=consolidation__engine__pb2.ConsolidationStatus.FromString,
+                _registered_method=True)
 
 
 class ConsolidationEngineServicer(object):
@@ -49,7 +59,22 @@ class ConsolidationEngineServicer(object):
     """
 
     def TriggerConsolidation(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Trigger consolidation analysis and optionally execute
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def NotifyPlacement(self, request, context):
+        """Notify consolidation engine of new pod placement (from Decision Engine)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetConsolidationStatus(self, request, context):
+        """Get current consolidation status for coordination
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -60,6 +85,16 @@ def add_ConsolidationEngineServicer_to_server(servicer, server):
             'TriggerConsolidation': grpc.unary_unary_rpc_method_handler(
                     servicer.TriggerConsolidation,
                     request_deserializer=consolidation__engine__pb2.ConsolidationRequest.FromString,
+                    response_serializer=consolidation__engine__pb2.ConsolidationStatus.SerializeToString,
+            ),
+            'NotifyPlacement': grpc.unary_unary_rpc_method_handler(
+                    servicer.NotifyPlacement,
+                    request_deserializer=consolidation__engine__pb2.PlacementNotification.FromString,
+                    response_serializer=consolidation__engine__pb2.ConsolidationStatus.SerializeToString,
+            ),
+            'GetConsolidationStatus': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetConsolidationStatus,
+                    request_deserializer=consolidation__engine__pb2.StatusRequest.FromString,
                     response_serializer=consolidation__engine__pb2.ConsolidationStatus.SerializeToString,
             ),
     }
@@ -91,6 +126,60 @@ class ConsolidationEngine(object):
             target,
             '/consolidationengine.ConsolidationEngine/TriggerConsolidation',
             consolidation__engine__pb2.ConsolidationRequest.SerializeToString,
+            consolidation__engine__pb2.ConsolidationStatus.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def NotifyPlacement(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/consolidationengine.ConsolidationEngine/NotifyPlacement',
+            consolidation__engine__pb2.PlacementNotification.SerializeToString,
+            consolidation__engine__pb2.ConsolidationStatus.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetConsolidationStatus(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/consolidationengine.ConsolidationEngine/GetConsolidationStatus',
+            consolidation__engine__pb2.StatusRequest.SerializeToString,
             consolidation__engine__pb2.ConsolidationStatus.FromString,
             options,
             channel_credentials,
