@@ -107,7 +107,7 @@ class TestPowerManagementIntegration(unittest.TestCase):
         mock_response.status_code = 200
         mock_response.json.return_value = {
             "node_id": "node-1",
-            "action": "power-off",
+            "action": "shutdown",
             "status": "success",
             "message": "Node powered off successfully"
         }
@@ -118,7 +118,8 @@ class TestPowerManagementIntegration(unittest.TestCase):
         self.assertTrue(result)
         mock_post.assert_called_once()
         call_args = mock_post.call_args
-        self.assertIn("/nodes/node-1/power-off", call_args[0][0])
+        self.assertIn("/nodes/node-1/power", call_args[0][0])
+        self.assertEqual(call_args[1]['json']['action'], 'shutdown')
     
     @patch('power_integration.requests.post')
     def test_power_up_node_success(self, mock_post):
@@ -129,7 +130,7 @@ class TestPowerManagementIntegration(unittest.TestCase):
         mock_response.status_code = 200
         mock_response.json.return_value = {
             "node_id": "node-1",
-            "action": "power-on",
+            "action": "boot",
             "status": "success"
         }
         mock_post.return_value = mock_response
@@ -138,7 +139,8 @@ class TestPowerManagementIntegration(unittest.TestCase):
         
         self.assertTrue(result)
         call_args = mock_post.call_args
-        self.assertIn("/nodes/node-1/power-on", call_args[0][0])
+        self.assertIn("/nodes/node-1/power", call_args[0][0])
+        self.assertEqual(call_args[1]['json']['action'], 'boot')
     
     @patch('power_integration.requests.post')
     def test_power_down_node_not_found(self, mock_post):
@@ -182,7 +184,10 @@ class TestPowerManagementIntegration(unittest.TestCase):
         
         state = get_node_power_state("node-1")
         
-        self.assertEqual(state, "running")
+        # Function returns the full JSON response dict
+        self.assertIsNotNone(state)
+        self.assertEqual(state["node_id"], "node-1")
+        self.assertEqual(state["state"]["power_state"], "running")
         call_args = mock_get.call_args
         self.assertIn("/nodes/node-1", call_args[0][0])
 

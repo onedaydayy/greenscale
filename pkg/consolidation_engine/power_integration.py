@@ -34,3 +34,19 @@ def power_up_node(node_name: str) -> bool:
     except Exception as e:
         logging.error(f"Error powering up {node_name}: {e}")
         return False
+
+def get_node_power_state(node_name: str) -> dict:
+    """Query the power state of a node from Power Management Service."""
+    try:
+        power_mgmt_url = "http://power-management-service.greenscale.svc.cluster.local:8000"
+        response = requests.get(
+            f"{power_mgmt_url}/nodes/{node_name}"
+        )
+        if response.status_code == 200:
+            return response.json()
+        else:
+            logging.error(f"Failed to get power state for {node_name}: {response.status_code}")
+            return None
+    except Exception as e:
+        logging.error(f"Error querying power state for {node_name}: {e}")
+        return None

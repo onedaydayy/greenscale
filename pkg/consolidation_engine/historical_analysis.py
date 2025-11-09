@@ -7,8 +7,9 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 from collections import defaultdict
 import os
+import tempfile
 
-HISTORY_FILE = os.getenv("HISTORY_FILE", "/tmp/consolidation_history.json")
+HISTORY_FILE = os.getenv("HISTORY_FILE", os.path.join(tempfile.gettempdir(), "consolidation_history.json"))
 
 class HistoricalAnalyzer:
     """Analyzes historical consolidation data for patterns and trends."""

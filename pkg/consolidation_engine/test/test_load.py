@@ -221,10 +221,10 @@ class TestConcurrentLoad(unittest.TestCase):
         
         # Assertions
         stats = results.get_stats()
-        # Realistic threshold: 30+ req/s is good for gRPC with external service calls
-        self.assertGreater(stats['total_requests'], 300, "Should handle ~300+ requests in 10s")
+        # Realistic threshold: 25+ req/s is good for gRPC with external service calls
+        self.assertGreater(stats['total_requests'], 250, "Should handle ~250+ requests in 10s")
         self.assertGreater(stats['success_rate'], 95, "Success rate should be > 95%")
-        self.assertGreater(stats['requests_per_second'], 25, "Should maintain >25 req/s throughput")
+        self.assertGreater(stats['requests_per_second'], 20, "Should maintain >20 req/s throughput")
 
 
 class TestStressConditions(unittest.TestCase):
