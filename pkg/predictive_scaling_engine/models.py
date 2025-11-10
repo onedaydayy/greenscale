@@ -186,15 +186,14 @@ class HybridPredictiveModel:
         """Save trained model to pickle file"""
         logger.info(f"Saving model to {path}...")
         
-        # ✅ FIX: Use correct attribute names
         model_data = {
-            'rf_cpu': self.rf_cpu_model,      # Fixed: _model suffix
-            'rf_mem': self.rf_mem_model,      # Fixed: _model suffix
-            'xgb_cpu': self.xgb_cpu_model,    # Fixed: _model suffix
-            'xgb_mem': self.xgb_mem_model,    # Fixed: _model suffix
+            'rf_cpu': self.rf_cpu_model,      
+            'rf_mem': self.rf_mem_model,      
+            'xgb_cpu': self.xgb_cpu_model,    
+            'xgb_mem': self.xgb_mem_model,    
             'metadata': {
                 'version': self.model_version,
-                'r2_score': self.accuracy_metrics.get('overall_r2', 0.0),  # Fixed: use accuracy_metrics
+                'r2_score': self.accuracy_metrics.get('overall_r2', 0.0),  
                 'cpu_r2': self.accuracy_metrics.get('cpu_r2', 0.0),
                 'mem_r2': self.accuracy_metrics.get('mem_r2', 0.0),
                 'created_at': datetime.utcnow().isoformat(),

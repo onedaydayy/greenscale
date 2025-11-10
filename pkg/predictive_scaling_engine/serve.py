@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from prometheus_client import start_http_server, Counter, Histogram, Gauge, Info
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
+import requests
 
 # Import generated protobuf code
 import predictive_scaling_pb2
@@ -72,6 +73,39 @@ def get_current_node_count():
     except Exception as e:
         logger.warning(f"⚠️  Failed to query Kubernetes: {e}")
         return 3  # Default fallback
+
+
+def fetch_nodes_from_pms(timeout: int = 5):
+    """
+    Query the Power Management Service (PMS) for registered nodes and return
+    (count, [cpu_cores, ...]) if available. Returns None on failure.
+    """
+    pms_url = os.getenv('POWER_MANAGEMENT_URL')
+    if not pms_url:
+        return None
+
+    try:
+        resp = requests.get(f"{pms_url.rstrip('/')}/nodes", timeout=timeout)
+        resp.raise_for_status()
+        nodes = resp.json()
+
+        capacities = []
+        for n in nodes:
+            hw = n.get('hardware', {})
+            cores = hw.get('cpu_cores') or hw.get('cpu', hw.get('cores'))
+            try:
+                capacities.append(float(cores))
+            except Exception:
+                # skip nodes with invalid capacity
+                continue
+
+        if not capacities:
+            return None
+
+        return len(capacities), capacities
+    except Exception as e:
+        logger.debug(f"Could not fetch nodes from PMS at {pms_url}: {e}")
+        return None
 
 
 # Prometheus metrics
@@ -262,44 +296,118 @@ class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
                 else:
                     mem_pred = mem_pred_base
                 
+
                 logger.info(f"🔮 Predicted CPU: {cpu_pred:.3f}, Memory: {mem_pred:.3f}")
-                
-                # Calculate predicted load
-                predicted_load = cpu_pred * current_nodes
-                
-                # Optimize node count using cost model
-                optimal_nodes, action, cost_breakdown = self.cost_optimizer.optimize_node_count(
-                    predicted_load=predicted_load,
-                    carbon_intensity=carbon_intensity,
-                    predicted_temp=temperature,
-                    current_nodes=current_nodes
-                )
-                
+
+                # ---- NEW: capacity-aware predicted_load and optimizer call ----
+                import json
+
+                # 1) determine current_nodes: prefer current_metrics, then environmental_signals, then auto-detect
+                if 'current_nodes' in request.current_metrics and int(request.current_metrics['current_nodes']) > 0:
+                    current_nodes = int(request.current_metrics['current_nodes'])
+                    logger.info(f"📥 Using current_nodes from request.current_metrics: {current_nodes}")
+                elif 'current_nodes' in request.environmental_signals and int(request.environmental_signals.get('current_nodes', 0)) > 0:
+                    current_nodes = int(request.environmental_signals.get('current_nodes'))
+                    logger.info(f"📥 Using current_nodes from environmental_signals: {current_nodes}")
+                else:
+                    current_nodes = get_current_node_count()
+                    logger.info(f"🔍 Auto-detected from cluster: {current_nodes} nodes")
+
+                # 2) attempt to parse node_capacities (JSON list in environmental_signals['node_capacities'])
+                node_capacities = None
+                nc_str = request.environmental_signals.get('node_capacities') if hasattr(request, 'environmental_signals') else None
+                if nc_str:
+                    try:
+                        node_capacities = json.loads(nc_str) if isinstance(nc_str, str) else nc_str
+                        # validate it's a list of positive numbers
+                        if not isinstance(node_capacities, (list, tuple)) or not all(float(x) > 0 for x in node_capacities):
+                            logger.warning("node_capacities provided but invalid format; ignoring")
+                            node_capacities = None
+                        else:
+                            logger.info(f"🔧 Using provided node_capacities: {node_capacities}")
+                    except Exception as e:
+                        logger.warning(f"Failed to parse node_capacities: {e}")
+                        node_capacities = None
+
+                # 2b) If node capacities weren't provided in the request, attempt to query
+                # the Power Management Service (PMS) for registered nodes and their CPU
+                # capacities (this uses the POWER_MANAGEMENT_URL env var if present).
+                if not node_capacities:
+                    pms_info = fetch_nodes_from_pms()
+                    if pms_info:
+                        pms_count, pms_capacities = pms_info
+                        node_capacities = pms_capacities
+                        current_nodes = pms_count
+                        logger.info(f"📡 Retrieved {pms_count} nodes from PMS; capacities: {pms_capacities}")
+
+                # 3) compute predicted_load depending on whether we have capacities
+                if node_capacities:
+                    # Treat cpu_pred as per-node fraction; estimate total CPU cores required
+                    total_cores_available = sum(float(c) for c in node_capacities)
+                    predicted_total_cpu_cores = cpu_pred * total_cores_available
+                    # pass predicted_total_cpu_cores as predicted_load into optimizer in capacity mode
+                    logger.info(f"Predicted total CPU demand (cores approx): {predicted_total_cpu_cores:.3f} (sum capacities {total_cores_available:.2f})")
+
+                    # Call optimizer in capacity-aware mode (requires optimizer to accept node_capacities arg)
+                    try:
+                        optimal_nodes, action, cost_breakdown = self.cost_optimizer.optimize_node_count(
+                            predicted_load=predicted_total_cpu_cores,
+                            carbon_intensity=carbon_intensity,
+                            predicted_temp=temperature,
+                            current_nodes=current_nodes,
+                            min_nodes=1,
+                            max_nodes=int(os.getenv("MAX_NODES", "10")),
+                            target_cpu_util=float(os.getenv("TARGET_UTILIZATION", "0.75")),
+                            node_capacities=node_capacities  # pass topology to optimizer
+                        )
+                    except TypeError:
+                        # Fallback if optimizer signature doesn't support node_capacities yet
+                        logger.warning("Optimizer does not accept node_capacities parameter; falling back to legacy node-equivalent calculation")
+                        # Convert total cores into node-equivalents using average capacity
+                        avg_capacity = total_cores_available / max(1, current_nodes)
+                        predicted_node_equivalents = predicted_total_cpu_cores / avg_capacity
+                        optimal_nodes, action, cost_breakdown = self.cost_optimizer.optimize_node_count(
+                            predicted_load=predicted_node_equivalents,
+                            carbon_intensity=carbon_intensity,
+                            predicted_temp=temperature,
+                            current_nodes=current_nodes
+                        )
+                else:
+                    # Legacy behavior: predicted_load is 'node-equivalents' (cpu fraction * node count)
+                    predicted_load = cpu_pred * current_nodes
+                    logger.info(f"Predicted node-equivalents load: {predicted_load:.3f} (cpu_pred {cpu_pred:.3f} * current_nodes {current_nodes})")
+                    optimal_nodes, action, cost_breakdown = self.cost_optimizer.optimize_node_count(
+                        predicted_load=predicted_load,
+                        carbon_intensity=carbon_intensity,
+                        predicted_temp=temperature,
+                        current_nodes=current_nodes
+                    )
+
                 logger.info(f"💡 Recommendation: {action} to {optimal_nodes} nodes (current: {current_nodes})")
-                
-                # UPDATE PROMETHEUS METRICS
+
+                # 4) UPDATE PROMETHEUS METRICS (use .get() to avoid KeyError if optimizer returns unexpected keys)
                 PREDICTIONS_SERVED.inc()
                 PREDICTION_CPU.set(cpu_pred)
                 PREDICTION_MEMORY.set(mem_pred)
                 RECOMMENDED_NODES.set(optimal_nodes)
-                
-                # Cost breakdown metrics
-                COST_ENERGY.set(cost_breakdown['energy_cost'])
-                COST_THERMAL.set(cost_breakdown['thermal_cost'])
-                COST_CARBON.set(cost_breakdown['carbon_cost'])
-                COST_WAKEUP.set(cost_breakdown['wakeup_cost'])
-                COST_TOTAL.set(cost_breakdown['total_cost'])
-                
-                # Create cost breakdown message
+
+                # cost_breakdown normalized keys are expected to exist; use get() with fallback 0.0
+                COST_ENERGY.set(cost_breakdown.get('energy_cost', 0.0))
+                COST_THERMAL.set(cost_breakdown.get('thermal_cost', 0.0))
+                COST_CARBON.set(cost_breakdown.get('carbon_cost', 0.0))
+                COST_WAKEUP.set(cost_breakdown.get('wakeup_cost', 0.0))
+                COST_TOTAL.set(cost_breakdown.get('total_cost', 0.0))
+
+                # 5) Create cost_breakdown proto message safely
                 cost_msg = predictive_scaling_pb2.CostBreakdown(
-                    energy_cost=cost_breakdown['energy_cost'],
-                    thermal_cost=cost_breakdown['thermal_cost'],
-                    carbon_cost=cost_breakdown['carbon_cost'],
-                    wakeup_cost=cost_breakdown['wakeup_cost'],
-                    total_cost=cost_breakdown['total_cost']
+                    energy_cost=float(cost_breakdown.get('energy_cost', 0.0)),
+                    thermal_cost=float(cost_breakdown.get('thermal_cost', 0.0)),
+                    carbon_cost=float(cost_breakdown.get('carbon_cost', 0.0)),
+                    wakeup_cost=float(cost_breakdown.get('wakeup_cost', 0.0)),
+                    total_cost=float(cost_breakdown.get('total_cost', 0.0))
                 )
-                
-                # Create response
+
+                # Create and return the response (same as before)
                 response = predictive_scaling_pb2.PredictionResponse(
                     predicted_cpu_usage=cpu_pred,
                     predicted_memory_usage=mem_pred,
@@ -308,10 +416,10 @@ class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
                     confidence=self.accuracy,
                     cost_analysis=cost_msg
                 )
-                
+
                 RPC_REQUESTS.labels(method=method, status='success').inc()
-                
                 return response
+                # ---------------------------------------------------------------------------
                 
             except Exception as e:
                 logger.error(f"❌ PredictScaling failed: {e}", exc_info=True)
