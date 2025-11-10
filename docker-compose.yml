@@ -68,14 +68,17 @@ services:
       - ASPNETCORE_ENVIRONMENT=Production
     ports:
       - "5209:5209"
+    # IMPORTANT: For k3s integration, use host network on Linux
+    # Uncomment the line below and comment out 'networks' for production:
+    # network_mode: host
     networks:
       - greenscale
-    # Mount Multipass socket from host (Linux)
-    # For Windows/macOS, you may need different configuration
+    # Mount Multipass socket from host (Linux with snap)
+    # For Windows/macOS, vmEngine uses Multipass CLI instead
     volumes:
       - /var/snap/multipass/common/multipass_socket:/var/snap/multipass/common/multipass_socket
-    # Note: May need privileged mode or specific capabilities to access multipass
-    # privileged: true
+    restart: unless-stopped
+    # Note: If socket mounting fails, vmEngine will fall back to CLI mode
 
 networks:
   greenscale:
