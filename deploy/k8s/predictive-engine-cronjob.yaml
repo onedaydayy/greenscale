@@ -1,0 +1,73 @@
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: predictive-engine-retrain
+  namespace: greenscale
+  labels:
+    app: predictive-engine-retrain
+    component: cronjob
+spec:
+  # Schedule: Every 6 hours at minute 0
+  # Examples:
+  #   "0 */6 * * *"  = Every 6 hours
+  #   "0 2 * * *"    = Every day at 2 AM
+  #   "0 2 * * 0"    = Every Sunday at 2 AM
+  schedule: "0 */6 * * *"
+  
+  # Keep history
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  
+  # Don't allow concurrent retraining
+  concurrencyPolicy: Forbid
+  
+  # If missed (e.g., cluster was down), start within 10 minutes
+  startingDeadlineSeconds: 600
+  
+  jobTemplate:
+    metadata:
+      labels:
+        app: predictive-engine-retrain
+    spec:
+      # Retry once on failure
+      backoffLimit: 1
+      
+      # Timeout after 10 minutes
+      activeDeadlineSeconds: 600
+      
+      # Keep completed pods for 5 minutes for log inspection
+      ttlSecondsAfterFinished: 300
+      
+      template:
+        metadata:
+          labels:
+            app: predictive-engine-retrain
+        spec:
+          restartPolicy: Never
+          
+          containers:
+            - name: retrain-trigger
+              image: greenscale/predictive-scaling-engine:dev
+              imagePullPolicy: IfNotPresent
+              command:
+                - python
+                - scripts/retrain.py
+                - --host
+                - predictive-scaling-engine.greenscale.svc.cluster.local
+                - --port
+                - "50054"
+              
+              env:
+                - name: PYTHONUNBUFFERED
+                  value: "1"
+                - name: PYTHONPATH
+                  value: "/app"
+              
+              resources:
+                requests:
+                  cpu: "100m"
+                  memory: "128Mi"
+                limits:
+                  cpu: "500m"
+                  memory: "512Mi"
