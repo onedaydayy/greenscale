@@ -5,6 +5,7 @@ k3s-config.yaml
 .idea/
 .venv/
 *.yaml
+**/pkg/consolidation_engine/__pycache__/
 
 # Tar archives
 *.tar
