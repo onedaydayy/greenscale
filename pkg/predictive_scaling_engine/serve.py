@@ -11,7 +11,7 @@ import os
 import sys
 import pandas as pd
 from datetime import datetime, timedelta
-from prometheus_client import start_http_server, Counter, Histogram, Gauge, Info
+from prometheus_client import start_http_server, Counter, Histogram, Gauge, Info, Enum
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 import requests
@@ -143,6 +143,14 @@ COST_CARBON = Gauge('predictive_scaling_cost_carbon', 'Carbon cost component (no
 COST_WAKEUP = Gauge('predictive_scaling_cost_wakeup', 'Wake-up cost component (normalized)')
 COST_TOTAL = Gauge('predictive_scaling_cost_total', 'Total cost (normalized)')
 
+# Health and alerting metrics
+SERVICE_HEALTH = Enum('predictive_scaling_service_health', 'Service health status', states=['healthy', 'degraded', 'critical'])
+MODEL_LOADED = Gauge('predictive_scaling_model_loaded', 'Whether model is loaded (1=yes, 0=no)')
+PROMETHEUS_AVAILABLE = Gauge('predictive_scaling_prometheus_available', 'Whether Prometheus is available (1=yes, 0=no)')
+PMS_AVAILABLE = Gauge('predictive_scaling_pms_available', 'Whether Power Management Service is available (1=yes, 0=no)')
+CIRCUIT_BREAKER_STATE = Gauge('predictive_scaling_circuit_breaker_open', 'Circuit breaker state (1=open, 0=closed)', ['service'])
+ERROR_RATE = Counter('predictive_scaling_errors_total', 'Total errors by type', ['error_type'])
+
 class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
     """
     gRPC service implementation for Predictive Scaling
@@ -157,7 +165,14 @@ class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
         self.trained_at = "unknown"
         self.accuracy = 0.0
         
+        # Initialize health metrics
+        MODEL_LOADED.set(0)
+        PROMETHEUS_AVAILABLE.set(0)
+        PMS_AVAILABLE.set(0)
+        SERVICE_HEALTH.state('critical')  # Start as critical until checks complete
+        
         self._load_model()
+        self._update_service_health()  # Update health status after model load
     
     def _load_model(self):
         """Load trained model from disk"""
@@ -204,6 +219,46 @@ class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
             self.model = None
             self.accuracy = 0.0
             self.model_version = "error"
+
+    def _update_service_health(self):
+        """Update overall service health based on component status"""
+        try:
+            # Check model status
+            model_ok = self.model is not None and self.accuracy > 0.5
+            MODEL_LOADED.set(1 if model_ok else 0)
+            
+            # Test Prometheus connectivity
+            try:
+                test_data = self.data_collector.collect_recent_window(window_minutes=1)
+                prom_ok = test_data is not None
+                PROMETHEUS_AVAILABLE.set(1 if prom_ok else 0)
+            except:
+                PROMETHEUS_AVAILABLE.set(0)
+                prom_ok = False
+            
+            # Test PMS connectivity
+            try:
+                pms_info = fetch_nodes_from_pms(timeout=2)
+                pms_ok = pms_info is not None
+                PMS_AVAILABLE.set(1 if pms_ok else 0)
+            except:
+                PMS_AVAILABLE.set(0)
+                pms_ok = False
+            
+            # Determine overall health
+            if model_ok and prom_ok:
+                SERVICE_HEALTH.state('healthy')
+                logger.info("✅ Service health: HEALTHY")
+            elif model_ok:
+                SERVICE_HEALTH.state('degraded')
+                logger.warning("⚠️  Service health: DEGRADED (Prometheus unavailable)")
+            else:
+                SERVICE_HEALTH.state('critical')
+                logger.error("❌ Service health: CRITICAL (Model not loaded)")
+                
+        except Exception as e:
+            logger.error(f"Failed to update service health: {e}")
+            SERVICE_HEALTH.state('critical')
 
     
     def PredictScaling(self, request, context):
