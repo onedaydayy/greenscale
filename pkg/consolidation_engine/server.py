@@ -9,13 +9,11 @@ from concurrent import futures
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timedelta
 import json
+from typing import Dict, List, Optional, Tuple
+from datetime import datetime, timedelta
+import json
 
 import grpc
-
-from datetime import datetime
-import predictive_scaling_pb2
-import predictive_scaling_pb2_grpc
-
 from prometheus_client import Counter, Histogram, Gauge, start_http_server
 import requests
 
@@ -57,20 +55,6 @@ def _get_signals_stub():
     channel = grpc.insecure_channel(addr)
     return signals_pb2_grpc.SustainabilitySignalsStub(channel)
 
-def _get_predictive_stub():
-    """Get predictive scaling engine gRPC stub."""
-    addr = os.getenv(
-        "PREDICTIVE_ENGINE_ADDR",
-        "predictive-scaling-engine.greenscale.svc.cluster.local:50054",
-    )
-    channel = grpc.insecure_channel(addr)
-    
-    try:
-        import predictive_scaling_pb2_grpc
-        return predictive_scaling_pb2_grpc.PredictiveServiceStub(channel)
-    except ImportError:
-        logging.warning("Predictive engine proto not available")
-        return None
 
 # === Prometheus metrics ===
 RPC_REQUESTS = Counter("consolidation_engine_rpc_requests_total", "Total RPC requests", ["method", "status"])
@@ -88,14 +72,7 @@ INTEGRATION_HEALTH = Gauge("consolidation_engine_integration_health", "Integrati
 PROMETHEUS_QUERY_FAILURES = Counter("consolidation_engine_prometheus_query_failures_total", "Prometheus query failures")
 DECISION_ENGINE_TRIGGERS = Counter("consolidation_engine_decision_engine_triggers_total", "Triggers from Decision Engine")
 PLACEMENT_NOTIFICATIONS = Counter("consolidation_engine_placement_notifications_total", "Placement notifications received")
-PREDICTIVE_ENGINE_CALLS = Counter("consolidation_engine_predictive_calls_total", "Total calls to predictive engine", ["status"])
-PREDICTIVE_ENGINE_LATENCY = Histogram("consolidation_engine_predictive_latency_seconds", "Latency of predictive engine calls")
-ML_OVERRIDES = Counter("consolidation_engine_ml_overrides_total", "Times ML prediction overrode heuristic decision", ["action"])
 
-# Backwards-compatible aliases used in older code/tests
-# Some older code/tests reference GAUGE_CPU / GAUGE_MEM. Ensure those names exist.
-GAUGE_CPU = CLUSTER_CPU
-GAUGE_MEM = CLUSTER_MEMORY
 
 def _start_metrics_server():
     """Start the Prometheus metrics HTTP server."""
@@ -151,7 +128,7 @@ def _get_node_metrics() -> Dict[str, Dict[str, float]]:
     cpu_query = 'greenscale_node_cpu_utilization_percent'
     cpu_data = _query_prometheus_multi(cpu_query)
     logging.info(f"CPU query returned {len(cpu_data)} results")
-
+    
     # Get node memory utilization from GreenScale exporter (returns percentage)
     mem_query = 'greenscale_node_memory_utilization_percent'
     mem_data = _query_prometheus_multi(mem_query)
@@ -283,60 +260,8 @@ def _analyze_consolidation_opportunities(
             nodes_to_consolidate = [node for node, _ in low_util_nodes[:len(low_util_nodes)//2]]
             target_nodes = [node for node, _ in medium_util_nodes[:len(nodes_to_consolidate)]]
     
-    try:
-        pred_stub = _get_predictive_stub()
-        
-        # Calculate current cluster metrics
-        avg_cpu = sum(m.get('cpu', 0) for m in node_metrics.values()) / len(node_metrics) if node_metrics else 0
-        avg_mem = sum(m.get('memory', 0) for m in node_metrics.values()) / len(node_metrics) if node_metrics else 0
-        
-        pred_request = predictive_scaling_pb2.PredictionRequest(
-            timestamp=datetime.utcnow().isoformat() + "Z",
-            current_metrics={
-                'cpu_current': avg_cpu,
-                'mem_current': avg_mem,
-                'current_nodes': len(node_metrics)
-            },
-            environmental_signals={
-                'carbon_intensity': carbon_intensity,
-                'temperature': temperature
-            }
-        )
-        
-        with PREDICTIVE_ENGINE_LATENCY.time():
-            prediction = pred_stub.PredictScaling(pred_request, timeout=10)
-            PREDICTIVE_ENGINE_CALLS.labels(status="success").inc()
-        
-        logging.info(
-            f"🤖 ML recommendation: {prediction.action} "
-            f"(predicted load: CPU={prediction.predicted_cpu_usage:.1%}, "
-            f"MEM={prediction.predicted_memory_usage:.1%}, "
-            f"confidence={prediction.confidence:.1%})"
-        )
-        
-        # Override consolidation decision if ML prediction is confident and says scale_up
-        if prediction.action == "scale_up" and prediction.confidence > 0.75:
-            logging.info(
-                "🤖 ML predicts scale-up needed - skipping consolidation to avoid churn"
-            )
-            ML_OVERRIDES.labels(action="scale_up").inc()
-            return [], []  # Don't consolidate if we'll need to scale up soon
-        
-        # If ML says scale_down with high confidence, be more aggressive
-        elif prediction.action == "scale_down" and prediction.confidence > 0.80:
-            logging.info(
-                "🤖 ML confirms scale-down opportunity - enabling aggressive consolidation"
-            )
-            ML_OVERRIDES.labels(action="scale_down").inc()
-        
-    except grpc.RpcError as e:
-        PREDICTIVE_ENGINE_CALLS.labels(status="failed").inc()
-        logging.debug(f"ML guidance unavailable (gRPC error): {e.code()}")
-    except Exception as e:
-        PREDICTIVE_ENGINE_CALLS.labels(status="error").inc()
-        logging.debug(f"ML guidance unavailable: {e}")
-    
     return nodes_to_consolidate, target_nodes
+
 
 # === Core Consolidation Service ===
 class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
@@ -567,51 +492,6 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                     thermal_resp.temperature_c
                 )
                 
-                #Double check with ML before executing
-                if nodes_to_consolidate:
-                    try:
-                        pred_stub = _get_predictive_stub()
-                        
-                        avg_cpu = sum(m.get('cpu', 0) for m in node_metrics.values()) / len(node_metrics)
-                        avg_mem = sum(m.get('memory', 0) for m in node_metrics.values()) / len(node_metrics)
-                        
-                        pred_request = predictive_scaling_pb2.PredictionRequest(
-                            timestamp=datetime.utcnow().isoformat() + "Z",
-                            current_metrics={
-                                'cpu_current': avg_cpu,
-                                'mem_current': avg_mem,
-                                'current_nodes': len(node_metrics)
-                            },
-                            environmental_signals={
-                                'carbon_intensity': carbon_resp.grams_co2_per_kwh,
-                                'temperature': thermal_resp.temperature_c
-                            }
-                        )
-                        
-                        with PREDICTIVE_ENGINE_LATENCY.time():
-                            prediction = pred_stub.PredictScaling(pred_request, timeout=10)
-                            PREDICTIVE_ENGINE_CALLS.labels(status="success").inc()
-                        
-                        logging.info(
-                            f"🤖 ML pre-consolidation check: {prediction.action} "
-                            f"(confidence={prediction.confidence:.1%})"
-                        )
-                        
-                        # Abort consolidation if ML predicts imminent scale-up
-                        if prediction.action == "scale_up" and prediction.confidence > 0.70:
-                            logging.info(
-                                "🤖 ML predicts scale-up needed - aborting consolidation to avoid waste"
-                            )
-                            ML_OVERRIDES.labels(action="prevent_consolidation").inc()
-                            nodes_to_consolidate = []
-                        
-                    except grpc.RpcError as e:
-                        PREDICTIVE_ENGINE_CALLS.labels(status="failed").inc()
-                        logging.debug(f"ML pre-check unavailable (gRPC): {e.code()}")
-                    except Exception as e:
-                        PREDICTIVE_ENGINE_CALLS.labels(status="error").inc()
-                        logging.debug(f"ML pre-check unavailable: {e}")
-
                 # Apply zone-aware adjustments
                 if zone_temps and nodes_to_consolidate:
                     try:
@@ -743,92 +623,136 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                 )
             except Exception as e:
                 logging.warning("Failed to fetch sustainability signals: %s", e)
-                RPC_ERRORS.labels("TriggerConsolidation").inc()
-                message = "consolidation scheduled (signals unavailable)"
+                INTEGRATION_HEALTH.labels(service="signals").set(0)
+                RPC_ERRORS.labels(method="TriggerConsolidation", error_type="signals_unavailable").inc()
+                message = "Consolidation analysis complete (signals unavailable)"
 
-        # Query cluster CPU/memory from Prometheus (best-effort)
-        cpu_q = '1 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m]))'
-        mem_q = '1 - (sum(node_memory_MemAvailable_bytes)/sum(node_memory_MemTotal_bytes))'
-        cpu = _query_prometheus(cpu_q)
-        mem = _query_prometheus(mem_q)
-        if cpu is not None:
-            CLUSTER_CPU.set(cpu)
-        if mem is not None:
-            CLUSTER_MEMORY.set(mem)
-        if cpu is not None or mem is not None:
-            extra = []
+            # Query cluster CPU/memory utilization using GreenScale custom metrics
+            cpu_q = 'avg(greenscale_node_cpu_utilization_percent) / 100'
+            mem_q = 'avg(greenscale_node_memory_utilization_percent) / 100'
+            cpu = _query_prometheus(cpu_q)
+            mem = _query_prometheus(mem_q)
+
             if cpu is not None:
-                extra.append(f"cpu={cpu:.2f}")
+                CLUSTER_CPU.set(cpu)
             if mem is not None:
-                extra.append(f"mem={mem:.2f}")
-            message = message + " | " + ", ".join(extra)
-        try:
-            pred_stub = _get_predictive_stub()
+                CLUSTER_MEMORY.set(mem)
+
+            # Get multi-zone temperatures if available
+            zone_temps = {}
+            try:
+                from multi_zone_thermal import get_zone_temperatures, zone_aware_consolidation, get_zone_recommendations
+                zone_temps = get_zone_temperatures(stub)
+                zone_recommendations = get_zone_recommendations(zone_temps)
+                for rec in zone_recommendations:
+                    logging.info("Zone recommendation: %s", rec)
+            except:
+                zone_temps = {zone: temperature}
             
-            # Prepare prediction request with current state
-            from datetime import datetime
-            pred_request = predictive_scaling_pb2.PredictionRequest(
-                timestamp=datetime.utcnow().isoformat() + "Z",
-                current_metrics={
-                    'cpu_current': cpu if cpu is not None else 0.5,
-                    'mem_current': mem if mem is not None else 0.5,
-                    'current_nodes': len(node_metrics) if 'node_metrics' in locals() else 3
-                },
-                environmental_signals={
-                    'carbon_intensity': carbon_intensity,
-                    'temperature': temperature
-                }
+            # Get detailed node metrics
+            logging.info("Querying Prometheus for node metrics...")
+            node_metrics = _get_node_metrics()
+            nodes_to_consolidate, target_nodes = _analyze_consolidation_opportunities(
+                node_metrics, carbon_intensity, temperature
             )
             
-            logging.info("🤖 Querying Predictive Engine for ML recommendation...")
-
-            with PREDICTIVE_ENGINE_LATENCY.time():
-                # Ensure we have per-node metrics available for the prediction payload
+            # Filter out nodes in placement cooldown
+            protected_nodes = []
+            if self.decision_engine_integration_enabled:
+                cutoff_time = datetime.now() - timedelta(seconds=self.placement_cooldown_seconds)
+                protected_nodes = [
+                    node for node, ts in self.recent_placements.items()
+                    if ts > cutoff_time
+                ]
+            
+            # Log node status (PROTECTED, CANDIDATE, or normal)
+            for node, metrics in node_metrics.items():
+                cpu = metrics.get('cpu', 0)
+                mem = metrics.get('memory', 0)
+                avg_util = (cpu + mem) / 2
+                
+                if node in protected_nodes:
+                    logging.info(f"Node {node}: CPU={cpu:.2f}, Memory={mem:.2f} (PROTECTED - recent placement)")
+                elif node in nodes_to_consolidate:
+                    logging.info(f"Node {node}: CPU={cpu:.2f}, Memory={mem:.2f} (CANDIDATE)")
+                else:
+                    logging.info(f"Node {node}: CPU={cpu:.2f}, Memory={mem:.2f}")
+            
+            # Filter protected nodes from consolidation
+            if protected_nodes:
+                original_count = len(nodes_to_consolidate)
+                nodes_to_consolidate = [n for n in nodes_to_consolidate if n not in protected_nodes]
+                target_nodes = [n for n in target_nodes if n not in protected_nodes]
+                
+                if original_count > len(nodes_to_consolidate):
+                    logging.info(
+                        f"Protected {len(protected_nodes)} nodes from consolidation "
+                        f"due to recent placements: {protected_nodes}"
+                    )
+            
+            # Check consolidation cooldown
+            if self.last_consolidation_time and not request.dry_run:
+                time_since_last = (datetime.now() - self.last_consolidation_time).total_seconds()
+                if time_since_last < self.consolidation_cooldown_seconds:
+                    remaining = self.consolidation_cooldown_seconds - time_since_last
+                    logging.info(f"Consolidation in cooldown, {remaining:.0f}s remaining")
+                    message += f" | Consolidation in cooldown ({remaining:.0f}s remaining)"
+                    nodes_to_consolidate = []
+            
+            # Apply zone-aware adjustments
+            if zone_temps and nodes_to_consolidate:
                 try:
-                    node_metrics = _get_node_metrics()
-                except Exception:
-                    node_metrics = {}
+                    nodes_to_consolidate, target_nodes = zone_aware_consolidation(
+                        nodes_to_consolidate, target_nodes, zone_temps
+                    )
+                except:
+                    pass  # Use original plan if zone awareness fails
+            
+            # Get historical insights
+            historical_insights = {}
+            try:
+                from historical_analysis import get_historical_insights
+                historical_insights = get_historical_insights()
+                for rec in historical_insights.get('recommendations', []):
+                    logging.info("Historical insight: %s", rec)
+            except:
+                pass  # Continue without historical analysis
+            
+            affected_nodes = []
+            
+            if not request.dry_run and nodes_to_consolidate:
+                # Execute actual consolidation
+                success = self._execute_consolidation(nodes_to_consolidate, target_nodes, dry_run=False)
+                affected_nodes = nodes_to_consolidate + target_nodes
+                if success:
+                    message += f" | Consolidating {len(nodes_to_consolidate)} nodes"
+                else:
+                    message += f" | Consolidation execution failed"
+            elif nodes_to_consolidate:
+                affected_nodes = nodes_to_consolidate + target_nodes
+                message += f" | Would consolidate {len(nodes_to_consolidate)} nodes (dry-run)"
+            else:
+                message += " | No consolidation needed"
 
-                prediction = pred_stub.PredictScaling(pred_request, timeout=10)
-                try:
-                    # Optional local debug helper; skip if not available
-                    from .test.predict_debug import log_predictive_response
-                    log_predictive_response(prediction)
-                except Exception:
-                    logging.debug("predict_debug helper not available; skipping detailed ML debug logging")
-                PREDICTIVE_ENGINE_CALLS.labels(status="success").inc()
-            
-            logging.info(
-                f"🤖 ML Prediction: action={prediction.action}, "
-                f"recommended_nodes={prediction.recommended_nodes}, "
-                f"predicted_cpu={prediction.predicted_cpu_usage:.1%}, "
-                f"predicted_mem={prediction.predicted_memory_usage:.1%}, "
-                f"confidence={prediction.confidence:.1%}"
-            )
-            
-            # Update message with ML insights
-            message += (
-                f" | ML: {prediction.action} to {prediction.recommended_nodes} nodes "
-                f"(confidence: {prediction.confidence:.1%})"
-            )
-            
-            # Update integration health metric
-            INTEGRATION_HEALTH.labels(service="predictive_engine").set(1)
-            
-        except grpc.RpcError as e:
-            PREDICTIVE_ENGINE_CALLS.labels(status="failed").inc()
-            logging.warning(f"⚠️  Predictive Engine unavailable: {e.code()} - {e.details()}")
-            INTEGRATION_HEALTH.labels(service="predictive_engine").set(0)
-        except Exception as e:
-            PREDICTIVE_ENGINE_CALLS.labels(status="error").inc()
-            logging.warning(f"⚠️  Failed to query Predictive Engine: {e}")
-            INTEGRATION_HEALTH.labels(service="predictive_engine").set(0)
+            if cpu is not None or mem is not None:
+                extra = []
+                if cpu is not None:
+                    extra.append(f"cpu={cpu:.2%}")
+                if mem is not None:
+                    extra.append(f"mem={mem:.2%}")
+                message += " | Cluster: " + ", ".join(extra)
 
-        return pb2.ConsolidationStatus(
-            success=True,
-            message=message,
-            affected_nodes=["node-1", "node-2"],
-        )
+            return pb2.ConsolidationStatus(
+                success=True,
+                message=message,
+                affected_nodes=affected_nodes,
+            )
+            return pb2.ConsolidationStatus(
+                success=True,
+                message=message,
+                affected_nodes=affected_nodes,
+            )
+
 # === Main Entrypoint ===
 def serve():
     logging.basicConfig(

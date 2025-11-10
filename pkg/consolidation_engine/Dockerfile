@@ -14,8 +14,6 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 # Copy and compile proto files
 COPY consolidation_engine.proto signals.proto ./
-# Copy predictive scaling proto files (already compiled)
-COPY predictive_scaling_pb2.py predictive_scaling_pb2_grpc.py ./
 RUN python -m grpc_tools.protoc -I. \
     --python_out=. --grpc_python_out=. consolidation_engine.proto && \
     python -m grpc_tools.protoc -I. \

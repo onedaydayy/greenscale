@@ -66,20 +66,3 @@ spec:
     - port: metrics
       path: /metrics
       interval: 30s
----
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: greenscale-predictive-scaling-engine
-  namespace: monitoring
-  labels:
-    release: monitoring
-spec:
-  namespaceSelector:
-    matchNames: ["greenscale"]
-  selector:
-    matchLabels:
-      app: predictive-scaling-engine
-  endpoints:
-    - port: metrics
-      interval: 30s
