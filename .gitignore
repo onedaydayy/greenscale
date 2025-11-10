@@ -9,6 +9,14 @@ k3s-config.yaml
 
 # Tar archives
 *.tar
+# .NET build artifacts
+bin/
+obj/
+*.dll
+*.exe
+*.pdb
+*.deps.json
+*.runtimeconfig.json
 
 # Documentation 
 **/pkg/consolidation_engine/docs/

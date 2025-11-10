@@ -1,12 +1,14 @@
 """Business logic for node management."""
 import json
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 import etcd3
 from fastapi import HTTPException
+import logging
 
 from models import NodeMetadata, NodeState, NodeInfo, NodeRegistration
 from config import settings
+from vmengine_client import get_vmengine_client
 
 
 class NodeService:
@@ -239,3 +241,96 @@ class NodeService:
                     stopped += 1
 
         return {"total": total, "running": running, "stopped": stopped}
+
+    def power_on_node(self, node_id: str) -> Tuple[bool, str]:
+        """Power on a node via vmEngine.
+
+        Args:
+            node_id: Node identifier
+
+        Returns:
+            Tuple of (success: bool, message: str)
+        """
+        node_info = self.get_node(node_id)
+        if not node_info:
+            raise HTTPException(status_code=404, detail=f"Node {node_id} not found")
+
+        # Check if already running
+        if node_info.state.power_state == "running":
+            return True, f"Node {node_id} is already running"
+
+        # Get VM name from metadata
+        vm_name = node_info.metadata.multipass_vm_name
+        if not vm_name:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Node {node_id} has no multipass_vm_name configured"
+            )
+
+        try:
+            # Call vmEngine to start the VM
+            vmengine = get_vmengine_client()
+            success, message = vmengine.start_vm(vm_name)
+
+            if success:
+                # Update state to running
+                self.update_state(node_id, "running", increment_boot_count=True)
+                logging.info(f"Node {node_id} (VM: {vm_name}) powered on successfully")
+                return True, f"VM {vm_name} started successfully"
+            else:
+                logging.error(f"Failed to power on node {node_id}: {message}")
+                return False, f"Failed to start VM {vm_name}: {message}"
+
+        except Exception as e:
+            logging.error(f"Error powering on node {node_id}: {e}")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to power on node {node_id}: {str(e)}"
+            )
+
+    def power_off_node(self, node_id: str, force: bool = False) -> Tuple[bool, str]:
+        """Power off a node via vmEngine.
+
+        Args:
+            node_id: Node identifier
+            force: Whether to force shutdown
+
+        Returns:
+            Tuple of (success: bool, message: str)
+        """
+        node_info = self.get_node(node_id)
+        if not node_info:
+            raise HTTPException(status_code=404, detail=f"Node {node_id} not found")
+
+        # Check if already stopped
+        if node_info.state.power_state == "stopped":
+            return True, f"Node {node_id} is already stopped"
+
+        # Get VM name from metadata
+        vm_name = node_info.metadata.multipass_vm_name
+        if not vm_name:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Node {node_id} has no multipass_vm_name configured"
+            )
+
+        try:
+            # Call vmEngine to stop the VM
+            vmengine = get_vmengine_client()
+            success, message = vmengine.stop_vm(vm_name, force=force)
+
+            if success:
+                # Update state to stopped
+                self.update_state(node_id, "stopped")
+                logging.info(f"Node {node_id} (VM: {vm_name}) powered off successfully")
+                return True, f"VM {vm_name} stopped successfully"
+            else:
+                logging.error(f"Failed to power off node {node_id}: {message}")
+                return False, f"Failed to stop VM {vm_name}: {message}"
+
+        except Exception as e:
+            logging.error(f"Error powering off node {node_id}: {e}")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to power off node {node_id}: {str(e)}"
+            )

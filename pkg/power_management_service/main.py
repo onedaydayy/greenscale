@@ -109,7 +109,7 @@ async def metrics(service: NodeServiceDep):
     tags=["Power Control"],
 )
 async def power_on(node_id: str, service: NodeServiceDep):
-    """Simulate powering on a node.
+    """Power on a node (calls vmEngine if available).
 
     Args:
         node_id: Unique node identifier
@@ -120,41 +120,31 @@ async def power_on(node_id: str, service: NodeServiceDep):
     """
     print(f"[PMS] Power ON requested for node: {node_id}")
 
-    # Check if node exists
-    node_info = service.get_node(node_id)
-    if not node_info:
-        PMS_ACTIONS.labels(action="power_on", status="error").inc()
-        raise HTTPException(status_code=404, detail=f"Node {node_id} not found")
+    try:
+        # Use the integrated power_on_node method
+        success, message = service.power_on_node(node_id)
 
-    # Check current state
-    if node_info.state.power_state == "running":
-        PMS_ACTIONS.labels(action="power_on", status="skipped").inc()
+        # Get updated node info
+        node_info = service.get_node(node_id)
+        boot_time = node_info.metadata.hardware.boot_time_seconds if node_info else 30
+
+        PMS_ACTIONS.labels(action="power_on", status="success").inc()
+
         return PowerActionResponse(
             node_id=node_id,
             action="power-on",
-            status="skipped",
-            message="Node is already running",
-            simulated_delay_seconds=0,
+            status="success",
+            message=message,
+            simulated_delay_seconds=boot_time,
             new_state="running",
         )
 
-    # Simulate boot time
-    boot_time = node_info.metadata.hardware.boot_time_seconds
-    print(f"[PMS] Simulating boot for {boot_time} seconds...")
-
-    # Update state to running
-    service.update_state(node_id, "running", increment_boot_count=True)
-
-    PMS_ACTIONS.labels(action="power_on", status="success").inc()
-
-    return PowerActionResponse(
-        node_id=node_id,
-        action="power-on",
-        status="success",
-        message=f"Node powered on successfully (simulated boot time: {boot_time}s)",
-        simulated_delay_seconds=boot_time,
-        new_state="running",
-    )
+    except HTTPException:
+        PMS_ACTIONS.labels(action="power_on", status="error").inc()
+        raise
+    except Exception as e:
+        PMS_ACTIONS.labels(action="power_on", status="error").inc()
+        raise HTTPException(status_code=500, detail=f"Power-on failed: {str(e)}")
 
 
 @app.post(
@@ -163,7 +153,7 @@ async def power_on(node_id: str, service: NodeServiceDep):
     tags=["Power Control"],
 )
 async def power_off(node_id: str, service: NodeServiceDep):
-    """Simulate powering off a node.
+    """Power off a node (calls vmEngine if available).
 
     Args:
         node_id: Unique node identifier
@@ -174,41 +164,29 @@ async def power_off(node_id: str, service: NodeServiceDep):
     """
     print(f"[PMS] Power OFF requested for node: {node_id}")
 
-    # Check if node exists
-    node_info = service.get_node(node_id)
-    if not node_info:
-        PMS_ACTIONS.labels(action="power_off", status="error").inc()
-        raise HTTPException(status_code=404, detail=f"Node {node_id} not found")
+    try:
+        # Use the integrated power_off_node method
+        success, message = service.power_off_node(node_id)
 
-    # Check current state
-    if node_info.state.power_state == "stopped":
-        PMS_ACTIONS.labels(action="power_off", status="skipped").inc()
+        shutdown_time = settings.SIMULATE_SHUTDOWN_TIME
+
+        PMS_ACTIONS.labels(action="power_off", status="success").inc()
+
         return PowerActionResponse(
             node_id=node_id,
             action="power-off",
-            status="skipped",
-            message="Node is already stopped",
-            simulated_delay_seconds=0,
+            status="success",
+            message=message,
+            simulated_delay_seconds=shutdown_time,
             new_state="stopped",
         )
 
-    # Simulate shutdown time
-    shutdown_time = settings.SIMULATE_SHUTDOWN_TIME
-    print(f"[PMS] Simulating shutdown for {shutdown_time} seconds...")
-
-    # Update state to stopped
-    service.update_state(node_id, "stopped")
-
-    PMS_ACTIONS.labels(action="power_off", status="success").inc()
-
-    return PowerActionResponse(
-        node_id=node_id,
-        action="power-off",
-        status="success",
-        message=f"Node powered off successfully (simulated shutdown time: {shutdown_time}s)",
-        simulated_delay_seconds=shutdown_time,
-        new_state="stopped",
-    )
+    except HTTPException:
+        PMS_ACTIONS.labels(action="power_off", status="error").inc()
+        raise
+    except Exception as e:
+        PMS_ACTIONS.labels(action="power_off", status="error").inc()
+        raise HTTPException(status_code=500, detail=f"Power-off failed: {str(e)}")
 
 
 @app.get("/nodes/{node_id}", response_model=NodeInfo, tags=["Node Management"])

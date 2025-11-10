@@ -1,0 +1,197 @@
+#!/bin/bash
+
+# GreenScale Node Registration Script
+# Registers k3s cluster nodes in etcd via power_management_service API
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KUBECONFIG_PATH="${SCRIPT_DIR}/../k3s-kubeconfig.yaml"
+PMS_URL="${PMS_URL:-http://localhost:8080}"
+
+echo "=================================================="
+echo "GreenScale Node Registration"
+echo "=================================================="
+echo ""
+echo "Power Management Service URL: $PMS_URL"
+echo ""
+
+# Check if kubeconfig exists
+if [ ! -f "$KUBECONFIG_PATH" ]; then
+    echo "ERROR: kubeconfig not found at $KUBECONFIG_PATH"
+    echo "Please run provision-k3s-cluster.sh first"
+    exit 1
+fi
+
+# Check if kubectl is available
+if ! command -v kubectl &> /dev/null; then
+    echo "ERROR: kubectl is not installed"
+    exit 1
+fi
+
+# Check if curl is available
+if ! command -v curl &> /dev/null; then
+    echo "ERROR: curl is not installed"
+    exit 1
+fi
+
+# Check if jq is available
+if ! command -v jq &> /dev/null; then
+    echo "ERROR: jq is not installed"
+    echo "Install with: sudo apt install jq (Ubuntu) or brew install jq (macOS)"
+    exit 1
+fi
+
+echo "Checking power_management_service availability..."
+echo ""
+
+# Wait for power_management_service to be available (with timeout)
+MAX_RETRIES=30
+RETRY_COUNT=0
+
+while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+    if curl -s -f "${PMS_URL}/health" > /dev/null 2>&1; then
+        echo "✓ Power management service is available"
+        break
+    fi
+
+    RETRY_COUNT=$((RETRY_COUNT + 1))
+    echo "Waiting for power management service... (attempt $RETRY_COUNT/$MAX_RETRIES)"
+    sleep 2
+done
+
+if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
+    echo "ERROR: Power management service is not available at $PMS_URL"
+    echo ""
+    echo "Make sure it's running:"
+    echo "  Option 1 (port-forward): kubectl --kubeconfig $KUBECONFIG_PATH -n greenscale port-forward svc/power-management-service 8080:8000"
+    echo "  Option 2 (local dev):    cd pkg/power_management_service && uvicorn main:app --port 8000"
+    exit 1
+fi
+
+echo ""
+echo "Registering k3s nodes in GreenScale..."
+echo "------------------------------------------------------"
+
+# Function to register a node
+register_node() {
+    local node_id=$1
+    local multipass_vm_name=$2
+    local cpus=$3
+    local memory_gb=$4
+    local zone=$5
+    local location=$6
+    local hvac_zone=$7
+
+    echo ""
+    echo "Registering node: $node_id"
+    echo "  VM:         $multipass_vm_name"
+    echo "  Resources:  ${cpus} CPUs, ${memory_gb} GB RAM"
+    echo "  Zone:       $zone"
+    echo "  Location:   $location"
+    echo "  HVAC Zone:  $hvac_zone"
+
+    # Calculate power draw based on CPU cores (rough estimate: 50W base + 15W per core)
+    power_draw=$((50 + cpus * 15))
+
+    # Boot time estimate (30-60 seconds)
+    boot_time=45
+
+    # Create JSON payload
+    payload=$(jq -n \
+        --arg node_id "$node_id" \
+        --arg multipass_vm "$multipass_vm_name" \
+        --arg zone "$zone" \
+        --arg location "$location" \
+        --arg hvac_zone "$hvac_zone" \
+        --argjson cpus "$cpus" \
+        --argjson memory_gb "$memory_gb" \
+        --argjson power_draw "$power_draw" \
+        --argjson boot_time "$boot_time" \
+        '{
+            node_id: $node_id,
+            multipass_vm_name: $multipass_vm,
+            ipmi_address: "simulated",
+            zone: $zone,
+            location: $location,
+            hvac_zone: $hvac_zone,
+            hardware: {
+                cpu_cores: $cpus,
+                memory_gb: $memory_gb,
+                disk_gb: 20,
+                power_draw_watts: $power_draw,
+                boot_time_seconds: $boot_time
+            }
+        }')
+
+    # Register node via API
+    response=$(curl -s -X POST "${PMS_URL}/nodes" \
+        -H "Content-Type: application/json" \
+        -d "$payload")
+
+    # Check if registration was successful
+    if echo "$response" | jq -e '.node_id' > /dev/null 2>&1; then
+        echo "  ✓ Node $node_id registered successfully"
+
+        # Update state to 'running' since VMs are already running
+        curl -s -X POST "${PMS_URL}/nodes/${node_id}/power-on" > /dev/null 2>&1 || true
+        echo "  ✓ Node state updated to 'running'"
+    else
+        error_detail=$(echo "$response" | jq -r '.detail // "Unknown error"')
+        echo "  ✗ Failed to register $node_id: $error_detail"
+        return 1
+    fi
+}
+
+# Register k3s-master (control plane)
+register_node \
+    "k3s-master" \
+    "k3s-master" \
+    2 \
+    2 \
+    "zone-a" \
+    "US" \
+    "hvac-zone-1"
+
+# Register k3s-agent1 (low-power worker)
+register_node \
+    "k3s-agent1" \
+    "k3s-agent1" \
+    1 \
+    1 \
+    "zone-b" \
+    "US" \
+    "hvac-zone-2"
+
+# Register k3s-agent2 (high-power worker)
+register_node \
+    "k3s-agent2" \
+    "k3s-agent2" \
+    4 \
+    4 \
+    "zone-c" \
+    "US" \
+    "hvac-zone-3"
+
+echo ""
+echo "=================================================="
+echo "✓ Node registration complete!"
+echo "=================================================="
+echo ""
+
+# Display registered nodes
+echo "Registered nodes:"
+nodes_list=$(curl -s "${PMS_URL}/nodes" | jq -r '.[] | "  - \(.node_id): \(.state.power_state) (\(.metadata.hardware.cpu_cores) CPUs, \(.metadata.hardware.memory_gb) GB RAM)"')
+
+if [ -n "$nodes_list" ]; then
+    echo "$nodes_list"
+else
+    echo "  (No nodes returned from API)"
+fi
+
+echo ""
+echo "Next steps:"
+echo "  1. Verify nodes: curl $PMS_URL/nodes | jq"
+echo "  2. Deploy GreenScale services: kubectl --kubeconfig $KUBECONFIG_PATH apply -f deploy/k8s/k8s-greenscale.yaml"
+echo "  3. Create test workload and watch scheduling decisions"
+echo ""

@@ -1,0 +1,110 @@
+syntax = "proto3";
+
+option csharp_namespace = "vmEngine";
+
+package vmmanager;
+
+// VM Management service for controlling Multipass VMs
+service VmManager {
+  // Provision a new VM with specified resources
+  rpc ProvisionVm (ProvisionVmRequest) returns (ProvisionVmResponse);
+
+  // Delete and purge a VM permanently
+  rpc DeleteVm (DeleteVmRequest) returns (DeleteVmResponse);
+
+  // Start a stopped VM
+  rpc StartVm (StartVmRequest) returns (StartVmResponse);
+
+  // Stop a running VM
+  rpc StopVm (StopVmRequest) returns (StopVmResponse);
+
+  // List all VMs with their current status
+  rpc ListVms (ListVmsRequest) returns (ListVmsResponse);
+
+  // Get detailed information about a specific VM
+  rpc GetVmInfo (GetVmInfoRequest) returns (GetVmInfoResponse);
+}
+
+// Request to provision a new VM
+message ProvisionVmRequest {
+  string name = 1;           // VM name (optional, auto-generated if empty)
+  int32 cpus = 2;            // Number of vCPUs (minimum: 1, default: 1)
+  string memory = 3;         // Memory allocation (e.g., "1G", "512M", default: "1G")
+  string disk = 4;           // Disk space (e.g., "5G", "10G", default: "5G")
+  string image = 5;          // Ubuntu image (e.g., "22.04", "jammy", default: latest LTS)
+}
+
+// Response from provisioning a VM
+message ProvisionVmResponse {
+  bool success = 1;          // Whether provisioning succeeded
+  string vm_id = 2;          // The name/ID of the provisioned VM
+  string message = 3;        // Success or error message
+}
+
+// Request to delete a VM
+message DeleteVmRequest {
+  string vm_id = 1;          // The name/ID of the VM to delete
+  bool purge = 2;            // Whether to purge immediately (default: true)
+}
+
+// Response from deleting a VM
+message DeleteVmResponse {
+  bool success = 1;          // Whether deletion succeeded
+  string message = 2;        // Success or error message
+}
+
+// Request to start a VM
+message StartVmRequest {
+  string vm_id = 1;          // The name/ID of the VM to start
+}
+
+// Response from starting a VM
+message StartVmResponse {
+  bool success = 1;          // Whether start succeeded
+  string message = 2;        // Success or error message
+}
+
+// Request to stop a VM
+message StopVmRequest {
+  string vm_id = 1;          // The name/ID of the VM to stop
+  bool force = 2;            // Whether to force stop (default: false)
+}
+
+// Response from stopping a VM
+message StopVmResponse {
+  bool success = 1;          // Whether stop succeeded
+  string message = 2;        // Success or error message
+}
+
+// Request to list VMs
+message ListVmsRequest {
+  // Empty for now, could add filtering options later
+}
+
+// Response containing list of VMs
+message ListVmsResponse {
+  repeated VmInfo vms = 1;   // List of VM information
+}
+
+// Request to get VM information
+message GetVmInfoRequest {
+  string vm_id = 1;          // The name/ID of the VM
+}
+
+// Response containing VM information
+message GetVmInfoResponse {
+  bool success = 1;          // Whether the request succeeded
+  VmInfo vm_info = 2;        // VM information
+  string message = 3;        // Error message if not successful
+}
+
+// VM information structure
+message VmInfo {
+  string name = 1;           // VM name/ID
+  string state = 2;          // VM state (Running, Stopped, Suspended, etc.)
+  string ipv4 = 3;           // IPv4 address
+  string image = 4;          // Ubuntu image/release
+  int32 cpus = 5;            // Number of vCPUs
+  string memory = 6;         // Memory allocation
+  string disk = 7;           // Disk allocation
+}
