@@ -66,19 +66,83 @@ spec:
     spec:
       containers:
         - name: consolidation-engine
-          image: greenscale/consolidation-engine:dev
+          image: greenscale/consolidation-engine:v5
           imagePullPolicy: IfNotPresent
           env:
             - name: PORT
               value: "50052"
             - name: SUSTAINABILITY_SIGNALS_ADDR
               value: "sustainability-signals.greenscale.svc.cluster.local:50053"
+            - name: PREDICTIVE_SCALING_ADDR
+              value: "predictive-scaling-engine.greenscale.svc.cluster.local:50054"
             - name: DEFAULT_LOCATION
               value: "local"
             - name: DEFAULT_ZONE
               value: "z0"
             - name: METRICS_PORT
               value: "9000"
+            # Consolidation thresholds (configurable)
+            - name: LOW_UTILIZATION_THRESHOLD
+              value: "0.3"
+            - name: HIGH_UTILIZATION_THRESHOLD
+              value: "0.8"
+            - name: HIGH_CARBON_THRESHOLD
+              value: "200"
+            - name: HIGH_TEMP_THRESHOLD
+              value: "28"
+            # Cost optimization
+            - name: ENERGY_COST_PER_KWH
+              value: "0.12"
+            - name: CARBON_CREDIT_PER_TON
+              value: "50"
+            - name: NODE_POWER_WATTS
+              value: "400"
+            # Multi-zone configuration
+            - name: ZONE_MAPPING
+              value: '{"z0": "us-west", "z1": "us-east", "z2": "eu-central"}'
+            - name: ZONE_TEMP_THRESHOLDS
+              value: '{"z0": 28, "z1": 30, "z2": 26}'
+            # Historical analysis
+            - name: HISTORY_RETENTION_DAYS
+              value: "30"
+            - name: HISTORY_FILE
+              value: "/tmp/consolidation_history.json"
+            # Integration endpoints
+            - name: POWER_MANAGEMENT_URL
+              value: "http://power-management-service.greenscale.svc.cluster.local:8000"
+            - name: PROMETHEUS_BASE_URL
+              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
+            # Consolidation thresholds (configurable)
+            - name: LOW_UTILIZATION_THRESHOLD
+              value: "0.3"
+            - name: HIGH_UTILIZATION_THRESHOLD
+              value: "0.8"
+            - name: HIGH_CARBON_THRESHOLD
+              value: "200"
+            - name: HIGH_TEMP_THRESHOLD
+              value: "28"
+            # Cost optimization
+            - name: ENERGY_COST_PER_KWH
+              value: "0.12"
+            - name: CARBON_CREDIT_PER_TON
+              value: "50"
+            - name: NODE_POWER_WATTS
+              value: "400"
+            # Multi-zone configuration
+            - name: ZONE_MAPPING
+              value: '{"z0": "us-west", "z1": "us-east", "z2": "eu-central"}'
+            - name: ZONE_TEMP_THRESHOLDS
+              value: '{"z0": 28, "z1": 30, "z2": 26}'
+            # Historical analysis
+            - name: HISTORY_RETENTION_DAYS
+              value: "30"
+            - name: HISTORY_FILE
+              value: "/tmp/consolidation_history.json"
+            # Integration endpoints
+            - name: POWER_MANAGEMENT_URL
+              value: "http://power-management-service.greenscale.svc.cluster.local:8000"
+            - name: PROMETHEUS_BASE_URL
+              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
           ports:
             - containerPort: 50052
             - containerPort: 9000
@@ -284,3 +348,52 @@ subjects:
     namespace: greenscale
 # Note: vmEngine runs on the host machine (not in cluster) to access Multipass
 # Services should connect to vmEngine at host IP:5209
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: predictive-scaling-engine
+  namespace: greenscale
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: predictive-scaling-engine
+  template:
+    metadata:
+      labels:
+        app: predictive-scaling-engine
+    spec:
+      serviceAccountName: predictive-scaling-engine
+      containers:
+        - name: predictive-scaling-engine
+          image: greenscale/predictive-scaling-engine:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 50054
+            - containerPort: 9000
+          env:
+            - name: PROMETHEUS_BASE_URL
+              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
+            - name: GRPC_PORT
+              value: "50054"
+            - name: METRICS_PORT
+              value: "9000"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: predictive-scaling-engine
+  namespace: greenscale
+  labels:
+    app: predictive-scaling-engine
+spec:
+  selector:
+    app: predictive-scaling-engine
+  ports:
+    - name: grpc
+      port: 50054
+      targetPort: 50054
+    - name: metrics
+      port: 9000
+      targetPort: 9000

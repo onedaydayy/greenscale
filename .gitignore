@@ -1,12 +1,14 @@
 # Local artifacts (kubeconfigs, editor settings, envs)
 k3s-kubeconfig.yaml
+k3s-config.yaml
 *.kubeconfig
 .idea/
 .venv/
+*.yaml
+**/pkg/consolidation_engine/__pycache__/
 
 # Tar archives
 *.tar
-
 # .NET build artifacts
 bin/
 obj/
@@ -15,3 +17,12 @@ obj/
 *.pdb
 *.deps.json
 *.runtimeconfig.json
+
+# Documentation 
+**/pkg/consolidation_engine/docs/
+**/pkg/consolidation_engine/README.md
+*.txt
+*.ps1
+__pycache__/
+*.py[cod]
+*.class
