@@ -1,0 +1,215 @@
+#!/bin/bash
+
+# GreenScale K3s Cluster Provisioning via vmEngine
+# This script uses the vmEngine gRPC service to provision Multipass VMs for k3s
+
+set -e
+
+VMENGINE_HOST="${VMENGINE_HOST:-localhost:5209}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "=================================================="
+echo "GreenScale K3s Cluster Provisioning"
+echo "Using vmEngine at: $VMENGINE_HOST"
+echo "=================================================="
+echo ""
+
+# Check if grpcurl is installed
+if ! command -v grpcurl &> /dev/null; then
+    echo "ERROR: grpcurl is not installed"
+    echo "Install with: go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest"
+    echo "Or download from: https://github.com/fullstorydev/grpcurl/releases"
+    exit 1
+fi
+
+# Check if vmEngine is running
+echo "Checking vmEngine service..."
+if ! grpcurl -plaintext "$VMENGINE_HOST" list &> /dev/null; then
+    echo "ERROR: Cannot connect to vmEngine at $VMENGINE_HOST"
+    echo "Make sure the service is running:"
+    echo "  cd vmengine-service && dotnet run"
+    echo "Or via docker-compose:"
+    echo "  docker compose up vmengine"
+    exit 1
+fi
+echo "✓ vmEngine service is running"
+echo ""
+
+# Function to provision a VM
+provision_vm() {
+    local name=$1
+    local cpus=$2
+    local memory=$3
+    local disk=$4
+    local image=${5:-22.04}
+
+    echo "Provisioning VM: $name (CPUs: $cpus, Memory: $memory, Disk: $disk, Image: $image)"
+
+    result=$(grpcurl -plaintext \
+        -d "{\"name\":\"$name\",\"cpus\":$cpus,\"memory\":\"$memory\",\"disk\":\"$disk\",\"image\":\"$image\"}" \
+        "$VMENGINE_HOST" \
+        vmmanager.VmManager/ProvisionVm)
+
+    success=$(echo "$result" | jq -r '.success')
+
+    if [ "$success" == "true" ]; then
+        vm_id=$(echo "$result" | jq -r '.vm_id')
+        echo "✓ VM $vm_id provisioned successfully"
+        return 0
+    else
+        message=$(echo "$result" | jq -r '.message')
+        echo "✗ Failed to provision $name: $message"
+        return 1
+    fi
+}
+
+# Function to get VM IP
+get_vm_ip() {
+    local vm_name=$1
+
+    result=$(grpcurl -plaintext \
+        -d "{\"vm_id\":\"$vm_name\"}" \
+        "$VMENGINE_HOST" \
+        vmmanager.VmManager/GetVmInfo)
+
+    echo "$result" | jq -r '.vm_info.ipv4'
+}
+
+# Function to wait for VM to be ready
+wait_for_vm() {
+    local vm_name=$1
+    local max_attempts=30
+    local attempt=0
+
+    echo "Waiting for $vm_name to be ready..."
+
+    while [ $attempt -lt $max_attempts ]; do
+        if multipass exec "$vm_name" -- echo "ready" &> /dev/null; then
+            echo "✓ $vm_name is ready"
+            return 0
+        fi
+        attempt=$((attempt + 1))
+        sleep 2
+    done
+
+    echo "✗ Timeout waiting for $vm_name to be ready"
+    return 1
+}
+
+echo "=================================================="
+echo "Step 1: Provisioning k3s VMs"
+echo "=================================================="
+
+# Provision k3s master node
+provision_vm "k3s-master" 2 "2G" "20G" "22.04"
+sleep 5
+wait_for_vm "k3s-master"
+echo ""
+
+# Provision k3s agent nodes (heterogeneous for testing)
+provision_vm "k3s-agent1" 1 "1G" "20G" "22.04"
+sleep 5
+wait_for_vm "k3s-agent1"
+echo ""
+
+provision_vm "k3s-agent2" 4 "4G" "20G" "22.04"
+sleep 5
+wait_for_vm "k3s-agent2"
+echo ""
+
+echo "=================================================="
+echo "Step 2: Installing k3s on master node"
+echo "=================================================="
+
+echo "Installing k3s server on k3s-master..."
+multipass exec k3s-master -- sudo sh -c "curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC='server --write-kubeconfig-mode=644' sh -"
+
+# Wait for k3s to be ready
+echo "Waiting for k3s to initialize..."
+sleep 10
+
+echo "✓ k3s server installed"
+echo ""
+
+echo "=================================================="
+echo "Step 3: Retrieving cluster token and master IP"
+echo "=================================================="
+
+TOKEN=$(multipass exec k3s-master -- sudo cat /var/lib/rancher/k3s/server/node-token)
+MASTER_IP=$(get_vm_ip "k3s-master")
+
+echo "Master IP: $MASTER_IP"
+echo "Token: ${TOKEN:0:20}..."
+echo ""
+
+echo "=================================================="
+echo "Step 4: Joining agent nodes to cluster"
+echo "=================================================="
+
+echo "Joining k3s-agent1 to cluster..."
+multipass exec k3s-agent1 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"
+echo "✓ k3s-agent1 joined"
+echo ""
+
+echo "Joining k3s-agent2 to cluster..."
+multipass exec k3s-agent2 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"
+echo "✓ k3s-agent2 joined"
+echo ""
+
+echo "=================================================="
+echo "Step 5: Retrieving kubeconfig"
+echo "=================================================="
+
+multipass exec k3s-master -- sudo cat /etc/rancher/k3s/k3s.yaml > k3s-kubeconfig.yaml
+sed -i "s/127.0.0.1/$MASTER_IP/g" k3s-kubeconfig.yaml
+
+echo "✓ Kubeconfig saved to: k3s-kubeconfig.yaml"
+echo ""
+
+echo "=================================================="
+echo "Step 6: Verifying cluster"
+echo "=================================================="
+
+export KUBECONFIG=k3s-kubeconfig.yaml
+
+echo "Waiting for nodes to be ready..."
+sleep 15
+
+echo ""
+echo "Cluster Nodes:"
+kubectl get nodes -o wide
+
+echo ""
+echo "=================================================="
+echo "K3s Cluster Provisioning Complete!"
+echo "=================================================="
+echo ""
+echo "Next steps:"
+echo "=================================================="
+echo ""
+echo "1. Export KUBECONFIG:"
+echo "   export KUBECONFIG=$(pwd)/k3s-kubeconfig.yaml"
+echo ""
+echo "2. Deploy etcd datastore:"
+echo "   kubectl apply -f deploy/k8s/etcd-official.yaml"
+echo ""
+echo "3. Deploy GreenScale services:"
+echo "   kubectl apply -f deploy/k8s/k8s-greenscale.yaml"
+echo ""
+echo "4. Register nodes in GreenScale (IMPORTANT!):"
+echo "   # Wait for power_management_service to be ready, then:"
+echo "   kubectl -n greenscale port-forward svc/power-management-service 8080:8000 &"
+echo "   sleep 5"
+echo "   ./setup/init-greenscale-nodes.sh"
+echo "   # Or run directly if power_management_service is accessible"
+echo ""
+echo "5. Deploy monitoring stack (optional):"
+echo "   helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring --create-namespace"
+echo "   kubectl apply -f deploy/monitoring/servicemonitors.yaml"
+echo ""
+echo "To list VMs via vmEngine:"
+echo "   grpcurl -plaintext -d '{}' $VMENGINE_HOST vmmanager.VmManager/ListVms"
+echo ""
+echo "To teardown everything:"
+echo "   ./setup/teardown-greenscale.sh"
+echo ""

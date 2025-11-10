@@ -1,0 +1,316 @@
+#!/bin/bash
+
+# GreenScale Master Teardown Script
+# Complete cleanup including host processes, Docker images, and all k8s resources
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="${SCRIPT_DIR}/.."
+KUBECONFIG_PATH="${PROJECT_ROOT}/k3s-kubeconfig.yaml"
+
+echo "=================================================="
+echo "GreenScale Master Teardown"
+echo "Complete system cleanup"
+echo "=================================================="
+echo ""
+
+# Color codes for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+# Parse command line arguments
+CLEAN_DOCKER=false
+STOP_VMENGINE=true
+CLEAN_ETCD_DATA=false
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --clean-docker)
+            CLEAN_DOCKER=true
+            shift
+            ;;
+        --keep-vmengine)
+            STOP_VMENGINE=false
+            shift
+            ;;
+        --clean-etcd-data)
+            CLEAN_ETCD_DATA=true
+            shift
+            ;;
+        --help)
+            echo "Usage: $0 [options]"
+            echo ""
+            echo "Options:"
+            echo "  --clean-docker      Remove built Docker images"
+            echo "  --keep-vmengine     Don't stop vmEngine process"
+            echo "  --clean-etcd-data   Remove etcd persistent data"
+            echo "  --help              Show this help message"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1"
+            echo "Use --help for usage information"
+            exit 1
+            ;;
+    esac
+done
+
+echo "Cleanup options:"
+echo "  Stop vmEngine: $STOP_VMENGINE"
+echo "  Clean Docker images: $CLEAN_DOCKER"
+echo "  Clean etcd data: $CLEAN_ETCD_DATA"
+echo ""
+
+# ============================================================================
+# Step 1: Stop vmEngine process on host
+# ============================================================================
+
+if [ "$STOP_VMENGINE" = true ]; then
+    echo "Step 1: Stopping vmEngine process"
+    echo "------------------------------------------------------"
+
+    VMENGINE_PIDS=$(pgrep -f "dotnet run.*vmengine" || true)
+
+    if [ -n "$VMENGINE_PIDS" ]; then
+        echo "Found vmEngine process(es): $VMENGINE_PIDS"
+        for pid in $VMENGINE_PIDS; do
+            echo "  Killing PID $pid..."
+            kill $pid 2>/dev/null || true
+            sleep 1
+
+            # Force kill if still running
+            if ps -p $pid > /dev/null 2>&1; then
+                echo "  Force killing PID $pid..."
+                kill -9 $pid 2>/dev/null || true
+            fi
+        done
+        echo -e "${GREEN}✓${NC} vmEngine process stopped"
+    else
+        echo -e "${YELLOW}○${NC} No vmEngine process found"
+    fi
+
+    # Clean up vmEngine log
+    if [ -f /tmp/vmengine.log ]; then
+        rm -f /tmp/vmengine.log
+        echo "✓ Removed vmEngine log"
+    fi
+
+    echo ""
+else
+    echo -e "${YELLOW}⊘ Skipping vmEngine shutdown (--keep-vmengine)${NC}"
+    echo ""
+fi
+
+# ============================================================================
+# Step 2: Delete test workloads in default namespace
+# ============================================================================
+
+if [ -f "$KUBECONFIG_PATH" ]; then
+    echo "Step 2: Cleaning up test workloads"
+    echo "------------------------------------------------------"
+
+    # Check if kubectl is available
+    if command -v kubectl &> /dev/null; then
+        # Delete all pods in default namespace with our test labels/names
+        TEST_PODS=$(kubectl --kubeconfig "$KUBECONFIG_PATH" get pods -n default -o name 2>/dev/null | grep -E "(auto-power-test|workload-|test-)" || true)
+
+        if [ -n "$TEST_PODS" ]; then
+            echo "Deleting test pods:"
+            echo "$TEST_PODS" | sed 's/^/  - /'
+
+            kubectl --kubeconfig "$KUBECONFIG_PATH" delete pods -n default \
+                -l app=test --ignore-not-found --timeout=30s 2>/dev/null || true
+
+            # Force delete any remaining test pods
+            for pod in $TEST_PODS; do
+                pod_name=$(echo $pod | cut -d'/' -f2)
+                kubectl --kubeconfig "$KUBECONFIG_PATH" delete pod "$pod_name" -n default \
+                    --ignore-not-found --force --grace-period=0 2>/dev/null || true
+            done
+
+            echo -e "${GREEN}✓${NC} Test workloads deleted"
+        else
+            echo -e "${YELLOW}○${NC} No test workloads found"
+        fi
+    else
+        echo -e "${YELLOW}⚠${NC} kubectl not found, skipping test workload cleanup"
+    fi
+    echo ""
+fi
+
+# ============================================================================
+# Step 3: Run main GreenScale teardown
+# ============================================================================
+
+echo "Step 3: Running GreenScale teardown"
+echo "------------------------------------------------------"
+
+if [ -f "${SCRIPT_DIR}/teardown-greenscale.sh" ]; then
+    bash "${SCRIPT_DIR}/teardown-greenscale.sh"
+else
+    echo -e "${RED}✗${NC} teardown-greenscale.sh not found!"
+    echo "Continuing with remaining cleanup..."
+fi
+echo ""
+
+# ============================================================================
+# Step 4: Clean up Docker images (optional)
+# ============================================================================
+
+if [ "$CLEAN_DOCKER" = true ]; then
+    echo "Step 4: Cleaning up Docker images"
+    echo "------------------------------------------------------"
+
+    if command -v docker &> /dev/null; then
+        GREENSCALE_IMAGES=$(docker images --filter=reference='greenscale/*:dev' -q)
+
+        if [ -n "$GREENSCALE_IMAGES" ]; then
+            echo "Found GreenScale Docker images:"
+            docker images --filter=reference='greenscale/*:dev' --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}"
+            echo ""
+            echo "Removing images..."
+
+            docker rmi $GREENSCALE_IMAGES -f || true
+            echo -e "${GREEN}✓${NC} Docker images removed"
+        else
+            echo -e "${YELLOW}○${NC} No GreenScale Docker images found"
+        fi
+
+        # Prune dangling images
+        echo ""
+        echo "Pruning dangling images..."
+        docker image prune -f || true
+        echo -e "${GREEN}✓${NC} Dangling images pruned"
+    else
+        echo -e "${YELLOW}⚠${NC} Docker not found, skipping image cleanup"
+    fi
+    echo ""
+else
+    echo -e "${YELLOW}⊘ Skipping Docker image cleanup (use --clean-docker to enable)${NC}"
+    echo ""
+fi
+
+# ============================================================================
+# Step 5: Clean up etcd persistent data (optional)
+# ============================================================================
+
+if [ "$CLEAN_ETCD_DATA" = true ] && [ -f "$KUBECONFIG_PATH" ]; then
+    echo "Step 5: Cleaning etcd persistent data"
+    echo "------------------------------------------------------"
+
+    if command -v kubectl &> /dev/null; then
+        # Delete PVCs in datastore namespace
+        ETCD_PVCS=$(kubectl --kubeconfig "$KUBECONFIG_PATH" get pvc -n datastore -o name 2>/dev/null || true)
+
+        if [ -n "$ETCD_PVCS" ]; then
+            echo "Deleting etcd PVCs:"
+            echo "$ETCD_PVCS" | sed 's/^/  - /'
+
+            kubectl --kubeconfig "$KUBECONFIG_PATH" delete pvc --all -n datastore --timeout=30s || true
+            echo -e "${GREEN}✓${NC} etcd persistent data removed"
+        else
+            echo -e "${YELLOW}○${NC} No etcd PVCs found"
+        fi
+    fi
+    echo ""
+else
+    if [ "$CLEAN_ETCD_DATA" = false ]; then
+        echo -e "${YELLOW}⊘ Skipping etcd data cleanup (use --clean-etcd-data to enable)${NC}"
+        echo ""
+    fi
+fi
+
+# ============================================================================
+# Step 6: Clean up proto build artifacts
+# ============================================================================
+
+echo "Step 6: Cleaning proto build artifacts"
+echo "------------------------------------------------------"
+
+PROTO_ARTIFACTS=(
+    "${PROJECT_ROOT}/pkg/power_management_service/vmmanager_pb2.py"
+    "${PROJECT_ROOT}/pkg/power_management_service/vmmanager_pb2_grpc.py"
+    "${PROJECT_ROOT}/pkg/power_management_service/__pycache__"
+    "${PROJECT_ROOT}/cmd/greenscale-controller/decision_engine_pb2.py"
+    "${PROJECT_ROOT}/cmd/greenscale-controller/decision_engine_pb2_grpc.py"
+    "${PROJECT_ROOT}/cmd/greenscale-controller/__pycache__"
+)
+
+CLEANED=0
+for artifact in "${PROTO_ARTIFACTS[@]}"; do
+    if [ -e "$artifact" ]; then
+        rm -rf "$artifact"
+        echo "  ✓ Removed $(basename $artifact)"
+        CLEANED=$((CLEANED + 1))
+    fi
+done
+
+if [ $CLEANED -gt 0 ]; then
+    echo -e "${GREEN}✓${NC} Removed $CLEANED proto artifacts"
+else
+    echo -e "${YELLOW}○${NC} No proto artifacts found"
+fi
+echo ""
+
+# ============================================================================
+# Step 7: Clean up temporary test files
+# ============================================================================
+
+echo "Step 7: Cleaning temporary test files"
+echo "------------------------------------------------------"
+
+TEMP_FILES=(
+    "/tmp/auto-power-test.yaml"
+    "/tmp/greenscale-workloads.yaml"
+)
+
+CLEANED=0
+for file in "${TEMP_FILES[@]}"; do
+    if [ -f "$file" ]; then
+        rm -f "$file"
+        echo "  ✓ Removed $file"
+        CLEANED=$((CLEANED + 1))
+    fi
+done
+
+if [ $CLEANED -gt 0 ]; then
+    echo -e "${GREEN}✓${NC} Removed $CLEANED temporary files"
+else
+    echo -e "${YELLOW}○${NC} No temporary files found"
+fi
+echo ""
+
+# ============================================================================
+# Summary
+# ============================================================================
+
+echo "=================================================="
+echo -e "${GREEN}✓ Master Teardown Complete!${NC}"
+echo "=================================================="
+echo ""
+echo "Summary of actions:"
+echo "  ✓ vmEngine process stopped"
+echo "  ✓ Test workloads cleaned up"
+echo "  ✓ GreenScale services removed"
+echo "  ✓ k3s cluster destroyed"
+echo "  ✓ Local artifacts cleaned"
+
+if [ "$CLEAN_DOCKER" = true ]; then
+    echo "  ✓ Docker images removed"
+fi
+
+if [ "$CLEAN_ETCD_DATA" = true ]; then
+    echo "  ✓ etcd persistent data removed"
+fi
+
+echo ""
+echo "To redeploy GreenScale from scratch:"
+echo "  1. Start vmEngine: cd pkg/vmengine && ASPNETCORE_URLS=\"http://0.0.0.0:5209\" dotnet run"
+echo "  2. Provision cluster: ./setup/provision-k3s-cluster.sh"
+echo "  3. Initialize nodes: ./setup/init-greenscale-nodes.sh"
+echo "  4. Build images: docker compose build"
+echo "  5. Deploy services: kubectl --kubeconfig k3s-kubeconfig.yaml apply -f deploy/k8s/"
+echo ""

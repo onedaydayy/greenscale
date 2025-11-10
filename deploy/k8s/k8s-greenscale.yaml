@@ -197,6 +197,10 @@ spec:
               value: "30"
             - name: SIMULATE_SHUTDOWN_TIME
               value: "10"
+            - name: VMENGINE_ADDR
+              value: "10.136.144.1:5209"
+            - name: PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION
+              value: "python"
 ---
 apiVersion: v1
 kind: Service
@@ -233,6 +237,11 @@ spec:
         - name: controller
           image: greenscale/controller:dev
           imagePullPolicy: IfNotPresent
+          env:
+            - name: DECISION_ENGINE_ADDR
+              value: "decision-engine.greenscale.svc.cluster.local:50051"
+            - name: POWER_MANAGEMENT_URL
+              value: "http://power-management-service.greenscale.svc.cluster.local:8000"
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -247,7 +256,19 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods/binding"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["bindings"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -261,87 +282,5 @@ subjects:
   - kind: ServiceAccount
     name: greenscale-controller
     namespace: greenscale
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: vmengine
-  namespace: greenscale
-  labels:
-    app: vmengine
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: vmengine
-  template:
-    metadata:
-      labels:
-        app: vmengine
-    spec:
-      # Note: vmEngine requires access to host's Multipass
-      # For production, consider using DaemonSet on specific nodes
-      # or running vmEngine outside the cluster
-      hostNetwork: true
-      containers:
-        - name: vmengine
-          image: greenscale/vmengine:dev
-          imagePullPolicy: IfNotPresent
-          ports:
-            - name: grpc
-              containerPort: 5209
-              protocol: TCP
-          env:
-            - name: ASPNETCORE_URLS
-              value: "http://+:5209"
-            - name: ASPNETCORE_ENVIRONMENT
-              value: "Production"
-          volumeMounts:
-            # Mount host's multipass socket (Linux with snap)
-            - name: multipass-socket
-              mountPath: /var/snap/multipass/common/multipass_socket
-              readOnly: false
-          livenessProbe:
-            httpGet:
-              path: /
-              port: 5209
-            initialDelaySeconds: 10
-            periodSeconds: 30
-          readinessProbe:
-            httpGet:
-              path: /
-              port: 5209
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
-          # Uncomment if socket access requires privilege
-          # securityContext:
-          #   privileged: true
-      volumes:
-        - name: multipass-socket
-          hostPath:
-            path: /var/snap/multipass/common/multipass_socket
-            type: Socket
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: vmengine
-  namespace: greenscale
-  labels:
-    app: vmengine
-spec:
-  selector:
-    app: vmengine
-  ports:
-    - name: grpc
-      port: 5209
-      targetPort: 5209
-      protocol: TCP
-  type: ClusterIP
+# Note: vmEngine runs on the host machine (not in cluster) to access Multipass
+# Services should connect to vmEngine at host IP:5209
