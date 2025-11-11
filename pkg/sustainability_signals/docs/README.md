@@ -1,5 +1,106 @@
 # Sustainability Signals Service
 
+## 🆕 BMS Data Feeder Service
+
+### Overview
+
+The **BMS Data Feeder** is a fake Building Management System that continuously generates realistic HVAC zone thermal data and pushes it to etcd. The `sustainability_signals` service then reads this data via `thermal_provider.py`.
+
+### Features
+
+- ✅ **Realistic Simulation**: Time-of-day variations, gradual drift, random fluctuations
+- ✅ **Multiple Zones**: Simulates 5 HVAC zones with different characteristics
+- ✅ **Continuous Updates**: Pushes data to etcd every 30 seconds (configurable)
+- ✅ **Prometheus Metrics**: Exposes zone temperature, humidity, and energy metrics
+- ✅ **Integration**: Works seamlessly with existing `thermal_provider.py`
+
+### Quick Start
+
+```bash
+# Terminal 1: Start etcd (if not already running)
+docker run -d --name etcd -p 2379:2379 -p 2380:2380 \
+  quay.io/coreos/etcd:latest \
+  /usr/local/bin/etcd \
+  --advertise-client-urls http://0.0.0.0:2379 \
+  --listen-client-urls http://0.0.0.0:2379
+
+# Terminal 2: Start BMS data feeder
+cd pkg/sustainability_signals
+python bms_data_feeder.py
+
+# Terminal 3: Start sustainability signals service
+python server.py
+
+# Terminal 4: Test it
+grpcurl -plaintext -d '{"zone":"z0"}' localhost:50053 SustainabilitySignals/GetThermalData
+```
+
+### Configuration
+
+**Environment Variables:**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ETCD_ENDPOINTS` | `localhost:2379` | etcd server address |
+| `UPDATE_INTERVAL_SECONDS` | `30` | How often to update zone data |
+| `METRICS_PORT` | `9002` | Prometheus metrics port |
+
+### HVAC Zones
+
+The BMS feeder simulates 5 zones:
+
+| Zone ID | Base Temp | Humidity | Energy | Purpose |
+|---------|-----------|----------|--------|----------|
+| `z0` | 22°C | 45% | 5.0 kWh | Optimal zone |
+| `z1` | 24°C | 50% | 5.5 kWh | Slightly warm |
+| `z2` | 21°C | 42% | 4.8 kWh | Cool zone |
+| `z3` | 26°C | 55% | 6.5 kWh | Hot zone (avoid consolidation) |
+| `z4` | 20°C | 40% | 4.5 kWh | Cold zone (good for consolidation) |
+
+### Metrics
+
+Access metrics at `http://localhost:9002/metrics`:
+
+```
+bms_feeder_updates_total{zone="z0"} 120
+bms_feeder_zone_temperature_celsius{zone="z0"} 22.3
+bms_feeder_zone_humidity_percent{zone="z0"} 46.2
+bms_feeder_zone_energy_kwh{zone="z0"} 5.1
+```
+
+### Architecture
+
+```
+┌─────────────────────┐
+│  BMS Data Feeder    │  (bms_data_feeder.py)
+│  - Simulates zones  │
+│  - Generates data   │
+└──────────┬──────────┘
+           │ Pushes data every 30s
+           ▼
+┌─────────────────────┐
+│       etcd          │  (Key-Value Store)
+│  /greenscale/       │
+│    hvac_zones/z0    │
+│    hvac_zones/z1    │
+└──────────┬──────────┘
+           │ Reads on demand
+           ▼
+┌─────────────────────┐
+│ Sustainability      │  (server.py)
+│ Signals Service     │
+│  - thermal_provider │
+└─────────────────────┘
+           │ gRPC GetThermalData
+           ▼
+┌─────────────────────┐
+│ Consolidation       │
+│ Engine              │
+└─────────────────────┘
+```
+
+---
+
 The Sustainability Signals Service provides real-time marginal operating emissions rate (MOER) and thermal data for the GreenScale energy-aware scheduling system.
 
 ## Features
