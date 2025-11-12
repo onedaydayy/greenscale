@@ -83,3 +83,20 @@ spec:
   endpoints:
     - port: metrics
       interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: greenscale-bms-data-feeder
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  namespaceSelector:
+    matchNames: ["greenscale"]
+  selector:
+    matchLabels:
+      app: bms-data-feeder
+  endpoints:
+    - port: metrics
+      interval: 30s
