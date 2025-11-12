@@ -1,6 +1,7 @@
 grpcio
 grpcio-tools
 grpcio-reflection
+grpcio-health-checking
 prometheus-client
 requests
 kubernetes

@@ -9,6 +9,9 @@ from signals_pb2 import LocationRequest, ZoneRequest  # type: ignore
 import signals_pb2_grpc as signals_pb2_grpc  # type: ignore
 from prometheus_client import Counter, Histogram, Gauge, start_http_server
 import requests
+from grpc_health.v1 import health
+from grpc_health.v1 import health_pb2
+from grpc_health.v1 import health_pb2_grpc
 
 from node_manager import NodeManager
 from decision_logic import (
@@ -380,9 +383,21 @@ def serve():
     _start_metrics_server()
     port = int(os.getenv("PORT", "50051"))
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
+
+    # Add main service
     pb2_grpc.add_DecisionEngineServicer_to_server(DecisionEngineServicer(), server)
+
+    # Add health checking service
+    health_servicer = health.HealthServicer()
+    health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
+
+    # Set service health status
+    health_servicer.set("", health_pb2.HealthCheckResponse.SERVING)
+    health_servicer.set("DecisionEngine", health_pb2.HealthCheckResponse.SERVING)
+
     server.add_insecure_port(f"[::]:{port}")
     logging.info("DecisionEngine gRPC server listening on port %d", port)
+    logging.info("Health checking service enabled")
     server.start()
     server.wait_for_termination()
 

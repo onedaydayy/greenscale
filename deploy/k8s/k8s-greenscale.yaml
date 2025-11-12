@@ -10,13 +10,22 @@ metadata:
   name: decision-engine
   namespace: greenscale
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels: { app: decision-engine }
   template:
     metadata:
       labels: { app: decision-engine }
     spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: decision-engine
+                topologyKey: kubernetes.io/hostname
       containers:
         - name: decision-engine
           image: greenscale/decision-engine:dev
@@ -33,6 +42,27 @@ spec:
               value: "z0"
             - name: METRICS_PORT
               value: "9000"
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          livenessProbe:
+            grpc:
+              port: 50051
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            grpc:
+              port: 50051
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
 ---
 apiVersion: v1
 kind: Service
@@ -57,13 +87,22 @@ metadata:
   name: consolidation-engine
   namespace: greenscale
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels: { app: consolidation-engine }
   template:
     metadata:
       labels: { app: consolidation-engine }
     spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: consolidation-engine
+                topologyKey: kubernetes.io/hostname
       containers:
         - name: consolidation-engine
           image: greenscale/consolidation-engine:v5
@@ -146,6 +185,27 @@ spec:
           ports:
             - containerPort: 50052
             - containerPort: 9000
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          livenessProbe:
+            grpc:
+              port: 50052
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            grpc:
+              port: 50052
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
 ---
 apiVersion: v1
 kind: Service
@@ -355,7 +415,7 @@ metadata:
   name: predictive-scaling-engine
   namespace: greenscale
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app: predictive-scaling-engine
@@ -365,6 +425,15 @@ spec:
         app: predictive-scaling-engine
     spec:
       serviceAccountName: predictive-scaling-engine
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: predictive-scaling-engine
+                topologyKey: kubernetes.io/hostname
       containers:
         - name: predictive-scaling-engine
           image: greenscale/predictive-scaling-engine:dev
@@ -379,6 +448,27 @@ spec:
               value: "50054"
             - name: METRICS_PORT
               value: "9000"
+          resources:
+            requests:
+              cpu: "300m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          livenessProbe:
+            grpc:
+              port: 50054
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            grpc:
+              port: 50054
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
 ---
 apiVersion: v1
 kind: Service

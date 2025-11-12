@@ -21,8 +21,13 @@ import requests
 
 import consolidation_engine_pb2 as pb2
 import consolidation_engine_pb2_grpc as pb2_grpc
-from signals_pb2 import LocationRequest, ZoneRequest  
-import signals_pb2_grpc as signals_pb2_grpc  
+from signals_pb2 import LocationRequest, ZoneRequest
+import signals_pb2_grpc as signals_pb2_grpc
+
+# gRPC health checking
+from grpc_health.v1 import health
+from grpc_health.v1 import health_pb2
+from grpc_health.v1 import health_pb2_grpc
 
 # Optional: grpc_reflection for debugging with grpcurl
 try:
@@ -846,30 +851,20 @@ def serve():
     _start_metrics_server()
 
     port = int(os.getenv("PORT", "50052"))
-
-    port = int(os.getenv("PORT", "50052"))
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
-    
-    # Create servicer and start periodic analysis
-    servicer = ConsolidationEngineServicer()
-    pb2_grpc.add_ConsolidationEngineServicer_to_server(servicer, server)
-    
-    # Enable gRPC reflection if available (optional, for debugging)
-    if REFLECTION_AVAILABLE:
-        SERVICE_NAMES = (
-            pb2.DESCRIPTOR.services_by_name['ConsolidationEngine'].full_name,
-            reflection.SERVICE_NAME,
-        )
-        reflection.enable_server_reflection(SERVICE_NAMES, server)
-        logging.info("gRPC reflection enabled for debugging")
-    else:
-        logging.info("gRPC reflection not available - service running without reflection")
 
-    
     # Create servicer and start periodic analysis
     servicer = ConsolidationEngineServicer()
     pb2_grpc.add_ConsolidationEngineServicer_to_server(servicer, server)
-    
+
+    # Add health checking service
+    health_servicer = health.HealthServicer()
+    health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
+
+    # Set service health status
+    health_servicer.set("", health_pb2.HealthCheckResponse.SERVING)
+    health_servicer.set("ConsolidationEngine", health_pb2.HealthCheckResponse.SERVING)
+
     # Enable gRPC reflection if available (optional, for debugging)
     if REFLECTION_AVAILABLE:
         SERVICE_NAMES = (
@@ -883,11 +878,8 @@ def serve():
 
     server.add_insecure_port(f"[::]:{port}")
     logging.info("ConsolidationEngine gRPC server listening on port %d", port)
-    
-    # Start periodic consolidation analysis
-    servicer.start_periodic_analysis()
-    
-    
+    logging.info("Health checking service enabled")
+
     # Start periodic consolidation analysis
     servicer.start_periodic_analysis()
     
