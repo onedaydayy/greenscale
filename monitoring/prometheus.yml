@@ -24,3 +24,11 @@ scrape_configs:
       - targets: ['host.docker.internal:9001']  # Adjust based on your setup
         labels:
           service: 'sustainability-signals'
+
+  # BMS Data Feeder metrics
+  - job_name: 'bms-data-feeder'
+    static_configs:
+      - targets: ['host.docker.internal:9002']  # For local development
+        labels:
+          service: 'bms-data-feeder'
+          component: 'hvac-simulator'

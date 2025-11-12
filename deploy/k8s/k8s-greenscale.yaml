@@ -296,6 +296,48 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: bms-data-feeder
+  namespace: greenscale
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: bms-data-feeder }
+  template:
+    metadata:
+      labels: { app: bms-data-feeder }
+    spec:
+      containers:
+        - name: bms-data-feeder
+          image: greenscale/bms-data-feeder:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ETCD_ENDPOINTS
+              value: "etcd.datastore.svc.cluster.local:2379"
+            - name: UPDATE_INTERVAL_SECONDS
+              value: "30"
+            - name: METRICS_PORT
+              value: "9002"
+          ports:
+            - containerPort: 9002
+              name: metrics
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bms-data-feeder
+  namespace: greenscale
+  labels:
+    app: bms-data-feeder
+spec:
+  selector: { app: bms-data-feeder }
+  ports:
+    - name: metrics
+      port: 9002
+      targetPort: 9002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: power-management-service
   namespace: greenscale
 spec:
