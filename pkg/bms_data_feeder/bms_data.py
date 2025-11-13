@@ -325,45 +325,42 @@ def main():
     update_interval = int(os.getenv("UPDATE_INTERVAL_SECONDS", "30"))
     feeder = BMSDataFeeder(etcd_client, update_interval_seconds=update_interval)
 
-    # Add HVAC zones (customize as needed)
-    # Zone 0: Optimal conditions
+    # Add HVAC zones (matching setup/init-hvac-zones.sh)
+    # These zones align with k3s node assignments:
+    # - k3s-master → hvac-zone-1
+    # - k3s-agent1 → hvac-zone-2
+    # - k3s-agent2 → hvac-zone-3
+
+    # hvac-zone-1: Cool zone (optimal for consolidation)
     feeder.add_zone(
-        zone_id="z0",
+        zone_id="hvac-zone-1",
+        base_temperature_c=20.0,
+        base_humidity_percent=45.0,
+        energy_consumption_kwh=3.5,
+    )
+
+    # hvac-zone-2: Medium zone (normal operation)
+    feeder.add_zone(
+        zone_id="hvac-zone-2",
+        base_temperature_c=22.0,
+        base_humidity_percent=47.0,
+        energy_consumption_kwh=4.2,
+    )
+
+    # hvac-zone-3: Hot zone (should be evacuated during consolidation)
+    feeder.add_zone(
+        zone_id="hvac-zone-3",
+        base_temperature_c=26.0,
+        base_humidity_percent=52.0,
+        energy_consumption_kwh=6.8,
+    )
+
+    # default: Fallback zone for unknown nodes
+    feeder.add_zone(
+        zone_id="default",
         base_temperature_c=22.0,
         base_humidity_percent=45.0,
         energy_consumption_kwh=5.0,
-    )
-
-    # Zone 1: Slightly warmer
-    feeder.add_zone(
-        zone_id="z1",
-        base_temperature_c=24.0,
-        base_humidity_percent=50.0,
-        energy_consumption_kwh=5.5,
-    )
-
-    # Zone 2: Cooler zone
-    feeder.add_zone(
-        zone_id="z2",
-        base_temperature_c=21.0,
-        base_humidity_percent=42.0,
-        energy_consumption_kwh=4.8,
-    )
-
-    # Zone 3: Hot zone (needs consolidation avoidance)
-    feeder.add_zone(
-        zone_id="z3",
-        base_temperature_c=26.0,
-        base_humidity_percent=55.0,
-        energy_consumption_kwh=6.5,
-    )
-
-    # Zone 4: Cold zone (good for consolidation)
-    feeder.add_zone(
-        zone_id="z4",
-        base_temperature_c=20.0,
-        base_humidity_percent=40.0,
-        energy_consumption_kwh=4.5,
     )
 
     logging.info("\n" + "=" * 60)

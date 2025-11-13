@@ -49,15 +49,16 @@ Writes to etcd at: `/greenscale/hvac_zones/{zone_id}`
 - **Realistic constraints**: Clamps to datacenter ranges (15-30°C, 30-60% humidity)
 
 ### Default Zone Configuration
-Simulates 5 datacenter zones with different thermal profiles:
+Simulates 4 datacenter HVAC zones matching `setup/init-hvac-zones.sh`:
 
-| Zone | Temperature | Humidity | Energy | Profile |
-|------|-------------|----------|--------|---------|
-| z0   | 22°C        | 45%      | 5.0 kWh | Optimal (reference zone) |
-| z1   | 24°C        | 50%      | 5.5 kWh | Slightly warm |
-| z2   | 21°C        | 42%      | 4.8 kWh | Cool (good for consolidation) |
-| z3   | 26°C        | 55%      | 6.5 kWh | Hot (avoid consolidation) |
-| z4   | 20°C        | 40%      | 4.5 kWh | Cold (ideal for workloads) |
+| Zone | Temperature | Humidity | Energy | Profile | Node Assignment |
+|------|-------------|----------|--------|---------|-----------------|
+| hvac-zone-1 | 20°C | 45% | 3.5 kWh | Cool zone - optimal for consolidation | k3s-master |
+| hvac-zone-2 | 22°C | 47% | 4.2 kWh | Medium zone - normal operation | k3s-agent1 |
+| hvac-zone-3 | 26°C | 52% | 6.8 kWh | Hot zone - prioritize evacuation | k3s-agent2 |
+| default | 22°C | 45% | 5.0 kWh | Default fallback zone | Unknown nodes |
+
+These zone IDs and parameters exactly match the HVAC zone initialization script, ensuring consistency across the entire GreenScale system.
 
 ### Observability
 Exposes Prometheus metrics on port 9002:
@@ -172,7 +173,7 @@ bms_feeder_zone_temperature_celsius
 
 **Hot zone temperature (should be around 26°C):**
 ```promql
-bms_feeder_zone_temperature_celsius{zone="z3"}
+bms_feeder_zone_temperature_celsius{zone="hvac-zone-3"}
 ```
 
 **Zones above 25°C (too hot for consolidation):**
