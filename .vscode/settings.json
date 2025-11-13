@@ -1,5 +1,0 @@
-{
-    "yaml.schemas": {
-        "kubernetes://schema/rbac.authorization.k8s.io/v1%40clusterrolebinding": "file:///c%3A/Users/Cyan/Documents/SIT/Y2T1/CSC3104%20Cloud%20and%20Distributed%20Computing/GreenScale/deploy/k8s/k8s-greenscale.yaml"
-    }
-}
