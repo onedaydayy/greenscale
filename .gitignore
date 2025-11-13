@@ -8,7 +8,7 @@ k3s-config.yaml
 **/pkg/consolidation_engine/__pycache__/
 
 # Tar archives
-*.tar
+*.tar.gz
 # .NET build artifacts
 bin/
 obj/
