@@ -99,12 +99,19 @@ def pod_created(spec, name, namespace, logger, **kwargs):
     """Handle Pod creation events and schedule to optimal node.
 
     This handler:
-    1. Checks if pod is already scheduled (has nodeName)
-    2. Skips system namespaces
-    3. Calls decision_engine.GetOptimalNode()
-    4. Binds pod to the recommended node
+    1. Checks if pod specifies greenscale-scheduler as schedulerName
+    2. Checks if pod is already scheduled (has nodeName)
+    3. Skips system namespaces
+    4. Calls decision_engine.GetOptimalNode()
+    5. Binds pod to the recommended node
     """
     logger.info(f"Pod created: {namespace}/{name}")
+
+    # Only handle pods that explicitly request greenscale-scheduler
+    scheduler_name = spec.get('schedulerName', 'default-scheduler')
+    if scheduler_name != 'greenscale-scheduler':
+        logger.debug(f"  ⊘ Pod uses scheduler '{scheduler_name}', skipping")
+        return
 
     # Skip if pod already has nodeName assigned (already scheduled)
     if spec.get('nodeName'):

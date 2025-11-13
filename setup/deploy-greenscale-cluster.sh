@@ -1,25 +1,53 @@
 #!/bin/bash
-# GreenScale Complete Deployment Script
+# GreenScale Complete Cluster Deployment
 #
-# This script orchestrates the complete GreenScale deployment:
-#   1. Deploys etcd datastore
-#   2. Initializes HVAC zones in etcd (with port-forward)
-#   3. Deploys GreenScale services
-#   4. Initializes nodes in power management service (with port-forward)
-#   5. Deploys monitoring stack (Prometheus, Grafana, ServiceMonitors)
+# PURPOSE:
+#   Orchestrates end-to-end GreenScale deployment with 11 automated steps
+#   - Deploys etcd datastore and initializes HVAC zones
+#   - Deploys all GreenScale microservices (7 services)
+#   - Registers nodes in Power Management Service with HVAC mappings
+#   - Deploys kube-prometheus-stack monitoring with custom dashboards
 #
-# Prerequisites:
-#   - k3s cluster running (use provision-k3s-cluster.sh first)
-#   - Docker images built and loaded (use load-images-to-k3s.sh)
-#   - kubectl, helm available
+# DEPLOYMENT FLOW:
+#   Step 1/3: ./setup/provision-k3s-cluster.sh
+#   Step 2/3: ./setup/load-images-to-k3s.sh --build --no-cache
+#   Step 3/3: ./setup/deploy-greenscale-cluster.sh  <- YOU ARE HERE
 #
-# Usage:
-#   ./setup/deploy-greenscale-cluster.sh [options]
+# USAGE:
+#   ./setup/deploy-greenscale-cluster.sh              # Standard deployment
+#   ./setup/deploy-greenscale-cluster.sh --clean      # Clean and redeploy
+#   ./setup/deploy-greenscale-cluster.sh --skip-monitoring  # Skip Grafana/Prometheus
+#   ./setup/deploy-greenscale-cluster.sh --verify-all # Run comprehensive checks
 #
-# Options:
-#   --skip-monitoring      Skip Prometheus/Grafana deployment
-#   --clean                Clean up existing deployment first
-#   --help                 Show this help message
+# OPTIONS:
+#   --skip-monitoring  Skip Prometheus/Grafana deployment
+#   --clean            Clean up existing deployment first
+#   --verify-all       Run comprehensive verification including metrics
+#   --help             Show this help message
+#
+# PREREQUISITES:
+#   - k3s cluster running (provision-k3s-cluster.sh)
+#   - Docker images loaded to k3s nodes (load-images-to-k3s.sh)
+#   - kubectl, helm, curl, jq installed
+#   - k3s-kubeconfig.yaml in project root
+#
+# DEPLOYMENT STEPS:
+#   1. Check prerequisites (kubeconfig, cluster access)
+#   2. Deploy etcd datastore (single-node, datastore namespace)
+#   3. Port-forward etcd (localhost:2379)
+#   4. Initialize HVAC zones (3 zones + default)
+#   5. Deploy Predictive Engine PVC (local-path storage)
+#   6. Deploy GreenScale services (greenscale namespace)
+#   7. Verify Predictive Engine (init container + model loading)
+#   8. Port-forward Power Management Service (localhost:8080)
+#   9. Initialize nodes (3 nodes with zone mappings)
+#   10. Deploy monitoring stack (Helm + ServiceMonitors)
+#   11. Verify deployment and display summary
+#
+# POST-DEPLOYMENT:
+#   - All port-forwards are cleaned up automatically
+#   - Services accessible via kubectl port-forward
+#   - Grafana credentials: admin / (get via kubectl secret)
 
 set -e
 
@@ -30,6 +58,7 @@ KUBECONFIG_PATH="${PROJECT_ROOT}/k3s-kubeconfig.yaml"
 # Command line options
 SKIP_MONITORING=false
 CLEAN_DEPLOY=false
+VERIFY_ALL=false
 
 # Color codes
 RED='\033[0;31m'
@@ -55,13 +84,18 @@ while [[ $# -gt 0 ]]; do
       CLEAN_DEPLOY=true
       shift
       ;;
+    --verify-all)
+      VERIFY_ALL=true
+      shift
+      ;;
     --help)
       echo "Usage: $0 [options]"
       echo ""
       echo "Options:"
-      echo "  --skip-monitoring    Skip Prometheus/Grafana deployment"
-      echo "  --clean              Clean up existing deployment first"
-      echo "  --help               Show this help message"
+      echo "  --skip-monitoring       Skip Prometheus/Grafana deployment"
+      echo "  --clean                 Clean up existing deployment first"
+      echo "  --verify-all            Run comprehensive verification including metrics tests"
+      echo "  --help                  Show this help message"
       exit 0
       ;;
     *)
@@ -184,6 +218,24 @@ print_header() {
     echo "=================================================="
 }
 
+# Function to check model training
+check_model_training() {
+    local model_path="${PROJECT_ROOT}/pkg/predictive_scaling_engine/model.pkl"
+
+    echo ""
+    echo "Checking predictive scaling model..."
+
+    if [ -f "$model_path" ]; then
+        echo -e "${GREEN}✓${NC} Model file found at $model_path"
+        echo -e "${YELLOW}Note:${NC} Local model will be ignored - init container will create model in PVC"
+        return 0
+    fi
+
+    echo -e "${YELLOW}⚠${NC} Model file not found at $model_path"
+    echo "Note: Init container will create model automatically in PVC on first deployment"
+    echo ""
+}
+
 # Function to check prerequisites
 check_prerequisites() {
     print_header "Step 1: Checking Prerequisites"
@@ -211,6 +263,9 @@ check_prerequisites() {
         exit 1
     fi
     echo -e "${GREEN}✓${NC} curl is available"
+
+    # Check model training
+    check_model_training
 
     echo -e "${GREEN}✓${NC} All prerequisites met"
 }
@@ -428,9 +483,56 @@ initialize_hvac_zones() {
     fi
 }
 
+# Function to deploy Predictive Engine PVC
+deploy_predictive_engine_pvc() {
+    print_header "Step 5: Deploying Predictive Scaling Engine PVC"
+
+    echo "Applying PVC manifest..."
+    $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" apply -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/predictive-engine-pvc.yaml")"
+
+    echo "Verifying PVC creation..."
+    local max_attempts=10
+    local attempt=0
+
+    while [ $attempt -lt $max_attempts ]; do
+        # Check if PVC exists
+        if $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" get pvc -n greenscale predictive-model-storage &> /dev/null; then
+            local pvc_status=$($KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" \
+                get pvc -n greenscale predictive-model-storage \
+                -o jsonpath='{.status.phase}' 2>/dev/null || echo "Unknown")
+
+            echo -e "${GREEN}✓${NC} PVC created successfully"
+            echo "   Name: predictive-model-storage"
+            echo "   Status: $pvc_status"
+            echo "   Storage Class: local-path"
+            echo "   Access Mode: ReadWriteMany"
+
+            # Check if it's waiting for first consumer (this is expected behavior for local-path)
+            if [ "$pvc_status" == "Pending" ]; then
+                echo ""
+                echo -e "${YELLOW}Note:${NC} PVC is pending because local-path storage uses WaitForFirstConsumer binding mode"
+                echo "      PVC will bind automatically when predictive-scaling-engine pods are deployed"
+            elif [ "$pvc_status" == "Bound" ]; then
+                local pvc_capacity=$($KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" \
+                    get pvc -n greenscale predictive-model-storage \
+                    -o jsonpath='{.status.capacity.storage}' 2>/dev/null || echo "Unknown")
+                echo "   Capacity: $pvc_capacity"
+            fi
+
+            return 0
+        fi
+
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+
+    echo -e "${RED}✗${NC} Failed to create PVC"
+    return 1
+}
+
 # Function to deploy GreenScale services
 deploy_greenscale_services() {
-    print_header "Step 5: Deploying GreenScale Services"
+    print_header "Step 6: Deploying GreenScale Services"
 
     echo "Applying GreenScale manifests..."
     $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" apply -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/k8s-greenscale.yaml")"
@@ -444,13 +546,108 @@ deploy_greenscale_services() {
     wait_for_deployment "greenscale" "sustainability-signals"
     wait_for_deployment "greenscale" "power-management-service"
     wait_for_deployment "greenscale" "bms-data-feeder"
+    wait_for_deployment "greenscale" "predictive-scaling-engine"
 
     echo -e "${GREEN}✓${NC} All GreenScale services deployed successfully"
 }
 
+# Function to verify predictive scaling engine
+verify_predictive_engine() {
+    print_header "Step 7: Verifying Predictive Scaling Engine"
+
+    echo "Checking init container logs..."
+
+    # Get one of the pods
+    local pod_name=$($KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" \
+        get pods -n greenscale -l app=predictive-scaling-engine \
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+
+    if [ -z "$pod_name" ]; then
+        echo -e "${RED}✗${NC} No predictive-scaling-engine pods found"
+        return 1
+    fi
+
+    echo "   Pod: $pod_name"
+
+    # Check init container logs
+    local init_log=$($KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" \
+        logs -n greenscale "$pod_name" -c model-init 2>/dev/null || echo "")
+
+    if echo "$init_log" | grep -q "Initial model created"; then
+        echo -e "${GREEN}✓${NC} Init container created initial model in PVC"
+    elif echo "$init_log" | grep -q "already exists"; then
+        echo -e "${GREEN}✓${NC} Init container found existing model in PVC"
+    else
+        echo -e "${YELLOW}⚠${NC} Could not verify init container model creation"
+        echo "   (This may be normal if pod restarted)"
+    fi
+
+    # Check main container loaded model
+    echo ""
+    echo "Checking main container model loading..."
+
+    local main_log=$($KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" \
+        logs -n greenscale "$pod_name" -c predictive-scaling-engine 2>/dev/null | head -50 || echo "")
+
+    if echo "$main_log" | grep -q "Model loaded successfully"; then
+        local model_version=$(echo "$main_log" | grep "Model version:" | head -1 | awk '{print $NF}')
+        local model_accuracy=$(echo "$main_log" | grep "Model accuracy:" | head -1 | awk '{print $NF}')
+
+        echo -e "${GREEN}✓${NC} Main container loaded model successfully"
+        echo "   Version: $model_version"
+        echo "   Accuracy: $model_accuracy"
+    else
+        echo -e "${YELLOW}⚠${NC} Could not verify model loading in main container"
+        echo "   Checking if service is running..."
+
+        # Check if pod is ready
+        local pod_ready=$($KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" \
+            get pod -n greenscale "$pod_name" \
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || echo "False")
+
+        if [ "$pod_ready" == "True" ]; then
+            echo -e "${GREEN}✓${NC} Pod is ready and running"
+        else
+            echo -e "${RED}✗${NC} Pod is not ready"
+            return 1
+        fi
+    fi
+
+    # Optional: Test metrics endpoint if --verify-all flag is set
+    if [ "$VERIFY_ALL" == "true" ]; then
+        echo ""
+        echo "Testing metrics endpoint (--verify-all enabled)..."
+
+        # Start port-forward in background
+        $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" \
+            -n greenscale port-forward "$pod_name" 9000:9000 \
+            > /tmp/greenscale-pe-metrics-pf.log 2>&1 &
+
+        local pf_pid=$!
+
+        # Wait for port-forward
+        sleep 3
+
+        # Test metrics
+        if curl -s -f "http://localhost:9000/metrics" | grep -q "predictive_scaling_model_accuracy"; then
+            local accuracy=$(curl -s "http://localhost:9000/metrics" | grep "^predictive_scaling_model_accuracy " | awk '{print $2}')
+            echo -e "${GREEN}✓${NC} Metrics endpoint responding"
+            echo "   Model accuracy metric: $accuracy"
+        else
+            echo -e "${YELLOW}⚠${NC} Could not verify metrics endpoint"
+        fi
+
+        # Kill port-forward
+        kill $pf_pid 2>/dev/null || true
+    fi
+
+    echo ""
+    echo -e "${GREEN}✓${NC} Predictive scaling engine verification complete"
+}
+
 # Function to start port-forward
 start_pms_port_forward() {
-    print_header "Step 6: Setting Up Port-Forward for Node Initialization"
+    print_header "Step 8: Setting Up Port-Forward for Node Initialization"
 
     echo "Starting port-forward for power-management-service..."
 
@@ -491,7 +688,7 @@ start_pms_port_forward() {
 
 # Function to initialize nodes
 initialize_nodes() {
-    print_header "Step 7: Initializing GreenScale Nodes"
+    print_header "Step 9: Initializing GreenScale Nodes"
 
     echo "Running init-greenscale-nodes.sh..."
 
@@ -508,7 +705,7 @@ initialize_nodes() {
 
 # Function to deploy monitoring stack
 deploy_monitoring() {
-    print_header "Step 8: Deploying Monitoring Stack"
+    print_header "Step 10: Deploying Monitoring Stack"
 
     echo "Adding Prometheus Helm repository..."
     $HELM_CMD repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true
@@ -535,7 +732,7 @@ deploy_monitoring() {
 
 # Function to verify deployment
 verify_deployment() {
-    print_header "Step 9: Verifying Deployment"
+    print_header "Step 11: Verifying Deployment"
 
     echo "Checking GreenScale pods..."
     $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" get pods -n greenscale
@@ -569,9 +766,26 @@ print_summary() {
     echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG -n greenscale port-forward svc/power-management-service 8080:8000 &"
     echo "   curl http://localhost:8080/nodes"
     echo ""
+    echo "3. Check Predictive Scaling Engine:"
+    echo "   # View PVC status"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG get pvc -n greenscale predictive-model-storage"
+    echo ""
+    echo "   # Check init container logs (model creation)"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG logs -n greenscale -l app=predictive-scaling-engine -c model-init"
+    echo ""
+    echo "   # Check main container logs (model loading)"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG logs -n greenscale -l app=predictive-scaling-engine | grep 'Model loaded'"
+    echo ""
+    echo "   # Test predictions"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG -n greenscale port-forward svc/predictive-scaling-engine 50054:50054 &"
+    echo "   cd pkg/predictive_scaling_engine && python test_predictive.py"
+    echo ""
+    echo "   # Trigger manual retraining"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG create job --from=cronjob/predictive-engine-retrain manual-retrain -n greenscale"
+    echo ""
 
     if [ "$SKIP_MONITORING" != "true" ]; then
-        echo "3. Access Grafana:"
+        echo "4. Access Grafana:"
         echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG -n monitoring port-forward svc/monitoring-grafana 3000:80"
         echo "   Open: http://localhost:3000"
         echo ""
@@ -580,8 +794,9 @@ print_summary() {
         echo ""
     fi
 
-    echo "4. Check logs:"
+    echo "5. Check logs:"
     echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG logs -n greenscale deploy/decision-engine -f"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG logs -n greenscale deploy/predictive-scaling-engine -f"
     echo ""
     echo "=================================================="
 }
@@ -599,6 +814,7 @@ main() {
     echo "  WSL mode: $IS_WSL"
     echo "  Skip monitoring: $SKIP_MONITORING"
     echo "  Clean deploy: $CLEAN_DEPLOY"
+    echo "  Verify all: $VERIFY_ALL"
 
     # Clean up if requested
     if [ "$CLEAN_DEPLOY" == "true" ]; then
@@ -611,7 +827,9 @@ main() {
     start_etcd_port_forward
     initialize_hvac_zones
     cleanup_etcd_port_forward
+    deploy_predictive_engine_pvc
     deploy_greenscale_services
+    verify_predictive_engine
     start_pms_port_forward
     initialize_nodes
     cleanup_pms_port_forward

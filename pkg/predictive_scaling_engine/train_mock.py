@@ -4,6 +4,7 @@ Train predictive model with mock/synthetic data
 Use this when you don't have real Prometheus data yet
 """
 
+import os
 import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
@@ -74,37 +75,39 @@ def generate_mock_data(days=7):
 
 def main():
     """Train model with mock data"""
-    
+
     # Generate mock data
     df = generate_mock_data(days=7)
-    
+
     # Initialize model
     model = HybridPredictiveModel()
-    
+
     # Engineer features
     df_features = model.engineer_features(df)
-    
+
     # Prepare train/test split
     X_train, X_test, y_cpu_train, y_cpu_test, y_mem_train, y_mem_test = \
         model.prepare_train_test(df_features)
-    
+
     logger.info(f"Training set size: {len(X_train)}")
     logger.info(f"Test set size: {len(X_test)}")
-    
+
     # Train models
     model.train_random_forest(X_train, y_cpu_train, y_mem_train)
     model.train_xgboost(X_train, y_cpu_train, y_mem_train)
-    
+
     # Evaluate
     metrics = model.evaluate(X_test, y_cpu_test, y_mem_test)
-    
-    # Save model
-    model.save_model('model.pkl')
-    
+
+    # Save model (use MODEL_PATH env var if set, otherwise default to model.pkl)
+    model_path = os.getenv("MODEL_PATH", "model.pkl")
+    model.save_model(model_path)
+
     logger.info("✅ Training complete!")
+    logger.info(f"Model saved to: {model_path}")
     logger.info(f"Model version: {model.model_version}")
     logger.info(f"Overall R² Score: {metrics['overall_r2']:.3f}")
-    
+
     return 0
 
 

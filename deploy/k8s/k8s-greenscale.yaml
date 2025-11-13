@@ -228,6 +228,10 @@ spec:
               value: "9000"
             - name: ETCD_ENDPOINTS
               value: "etcd.datastore.svc.cluster.local:2379"
+            - name: PROMETHEUS_BASE_URL
+              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
+            - name: ENERGY_UPDATE_INTERVAL
+              value: "30"
             - name: WATTTIME_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -342,6 +346,8 @@ spec:
               value: "8000"
             - name: ETCD_ENDPOINTS
               value: "etcd.datastore.svc.cluster.local:2379"
+            - name: PROMETHEUS_BASE_URL
+              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
             - name: SIMULATE_BOOT_TIME
               value: "30"
             - name: SIMULATE_SHUTDOWN_TIME
@@ -453,7 +459,9 @@ spec:
         app: predictive-scaling-engine
     spec:
       affinity:
-        podAntiAffinity:
+        # Use podAffinity to keep both replicas on the same node
+        # This is required because local-path PVC only supports ReadWriteOnce (single node access)
+        podAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
             - weight: 100
               podAffinityTerm:
@@ -461,6 +469,33 @@ spec:
                   matchLabels:
                     app: predictive-scaling-engine
                 topologyKey: kubernetes.io/hostname
+      # Init container to ensure model exists in PVC before main container starts
+      initContainers:
+        - name: model-init
+          image: greenscale/predictive-scaling-engine:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              if [ ! -f /models/model.pkl ]; then
+                echo "⚠️  Model not found in PVC, generating initial model..."
+                python train_mock.py
+                mv model.pkl /models/model.pkl
+                echo "✅ Initial model created at /models/model.pkl"
+              else
+                echo "✅ Model already exists in PVC at /models/model.pkl"
+              fi
+          volumeMounts:
+            - name: model-storage
+              mountPath: /models
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
       containers:
         - name: predictive-scaling-engine
           image: greenscale/predictive-scaling-engine:dev
@@ -475,6 +510,12 @@ spec:
               value: "50054"
             - name: METRICS_PORT
               value: "9000"
+            # Point to PVC model path
+            - name: MODEL_PATH
+              value: "/models/model.pkl"
+          volumeMounts:
+            - name: model-storage
+              mountPath: /models
           resources:
             requests:
               cpu: "300m"
@@ -496,6 +537,11 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
+      # PVC volume for persistent model storage
+      volumes:
+        - name: model-storage
+          persistentVolumeClaim:
+            claimName: predictive-model-storage
 ---
 apiVersion: v1
 kind: Service

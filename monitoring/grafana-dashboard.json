@@ -1257,17 +1257,6 @@
           "legendFormat": "Nodes Cordoned",
           "range": true,
           "refId": "C"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(consolidation_engine_nodes_powered_down_total)",
-          "instant": false,
-          "legendFormat": "Nodes Powered Down",
-          "range": true,
-          "refId": "D"
         }
       ],
       "title": "Consolidation Activity (Cumulative)",
