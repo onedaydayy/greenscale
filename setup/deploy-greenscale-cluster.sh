@@ -3,9 +3,10 @@
 #
 # This script orchestrates the complete GreenScale deployment:
 #   1. Deploys etcd datastore
-#   2. Deploys GreenScale services
-#   3. Initializes nodes in power management service (with port-forward)
-#   4. Deploys monitoring stack (Prometheus, Grafana, ServiceMonitors)
+#   2. Initializes HVAC zones in etcd (with port-forward)
+#   3. Deploys GreenScale services
+#   4. Initializes nodes in power management service (with port-forward)
+#   5. Deploys monitoring stack (Prometheus, Grafana, ServiceMonitors)
 #
 # Prerequisites:
 #   - k3s cluster running (use provision-k3s-cluster.sh first)
@@ -124,16 +125,17 @@ get_path_for_kubectl() {
 
 KUBECONFIG_ARG="$(get_kubeconfig_for_kubectl)"
 
-# Port-forward PID file
-PF_PID_FILE="/tmp/greenscale-pms-pf.pid"
+# Port-forward PID files
+PMS_PF_PID_FILE="/tmp/greenscale-pms-pf.pid"
+ETCD_PF_PID_FILE="/tmp/greenscale-etcd-pf.pid"
 
-# Cleanup function for port-forward
-cleanup_port_forward() {
-    if [ -f "$PF_PID_FILE" ]; then
-        local pf_pid=$(cat "$PF_PID_FILE")
+# Cleanup function for PMS port-forward
+cleanup_pms_port_forward() {
+    if [ -f "$PMS_PF_PID_FILE" ]; then
+        local pf_pid=$(cat "$PMS_PF_PID_FILE")
         if ps -p $pf_pid > /dev/null 2>&1; then
             echo ""
-            echo -e "${YELLOW}Stopping port-forward (PID: $pf_pid)...${NC}"
+            echo -e "${YELLOW}Stopping PMS port-forward (PID: $pf_pid)...${NC}"
             kill $pf_pid 2>/dev/null || true
             sleep 1
 
@@ -142,12 +144,37 @@ cleanup_port_forward() {
                 kill -9 $pf_pid 2>/dev/null || true
             fi
         fi
-        rm -f "$PF_PID_FILE"
+        rm -f "$PMS_PF_PID_FILE"
     fi
 }
 
+# Cleanup function for etcd port-forward
+cleanup_etcd_port_forward() {
+    if [ -f "$ETCD_PF_PID_FILE" ]; then
+        local pf_pid=$(cat "$ETCD_PF_PID_FILE")
+        if ps -p $pf_pid > /dev/null 2>&1; then
+            echo ""
+            echo -e "${YELLOW}Stopping etcd port-forward (PID: $pf_pid)...${NC}"
+            kill $pf_pid 2>/dev/null || true
+            sleep 1
+
+            # Force kill if still running
+            if ps -p $pf_pid > /dev/null 2>&1; then
+                kill -9 $pf_pid 2>/dev/null || true
+            fi
+        fi
+        rm -f "$ETCD_PF_PID_FILE"
+    fi
+}
+
+# Cleanup all port-forwards
+cleanup_all_port_forwards() {
+    cleanup_pms_port_forward
+    cleanup_etcd_port_forward
+}
+
 # Register cleanup on exit
-trap cleanup_port_forward EXIT INT TERM
+trap cleanup_all_port_forwards EXIT INT TERM
 
 # Function to print section header
 print_header() {
@@ -238,16 +265,93 @@ wait_for_pods() {
 
 # Function to clean up existing deployment
 cleanup_existing_deployment() {
-    print_header "Cleaning Up Existing Deployment"
+    print_header "Cleaning Up Existing GreenScale Deployment"
 
-    if [ -f "${SCRIPT_DIR}/teardown-greenscale.sh" ]; then
-        echo "Running teardown script..."
-        bash "${SCRIPT_DIR}/teardown-greenscale.sh"
-        echo -e "${GREEN}✓${NC} Cleanup completed"
-        sleep 5
-    else
-        echo -e "${YELLOW}⚠${NC} Teardown script not found, skipping cleanup"
+    echo "This will remove GreenScale services, etcd, and monitoring stack"
+    echo "VMs and k3s cluster will be preserved"
+    echo ""
+
+    # Check if namespaces exist
+    local has_greenscale=false
+    local has_datastore=false
+    local has_monitoring=false
+
+    if $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" get namespace greenscale &> /dev/null; then
+        has_greenscale=true
     fi
+
+    if $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" get namespace datastore &> /dev/null; then
+        has_datastore=true
+    fi
+
+    if $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" get namespace monitoring &> /dev/null; then
+        has_monitoring=true
+    fi
+
+    # Delete GreenScale services
+    if [ "$has_greenscale" == "true" ]; then
+        echo "Deleting GreenScale services..."
+        $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" delete -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/k8s-greenscale.yaml")" --ignore-not-found=true
+        echo -e "${GREEN}✓${NC} GreenScale services deleted"
+    else
+        echo -e "${YELLOW}⚠${NC} Namespace 'greenscale' not found, skipping"
+    fi
+
+    # Delete etcd datastore
+    if [ "$has_datastore" == "true" ]; then
+        echo "Deleting etcd datastore..."
+        $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" delete -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/etcd-official.yaml")" --ignore-not-found=true
+        echo -e "${GREEN}✓${NC} etcd datastore deleted"
+    else
+        echo -e "${YELLOW}⚠${NC} Namespace 'datastore' not found, skipping"
+    fi
+
+    # Delete monitoring stack
+    if [ "$has_monitoring" == "true" ]; then
+        echo "Deleting monitoring stack..."
+
+        # Delete ServiceMonitors and dashboards
+        $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" delete -k "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/monitoring/")" --ignore-not-found=true
+
+        # Uninstall Helm release
+        if $HELM_CMD list -n monitoring --kubeconfig "$KUBECONFIG_ARG" 2>/dev/null | grep -q "monitoring"; then
+            $HELM_CMD uninstall monitoring -n monitoring --kubeconfig "$KUBECONFIG_ARG"
+            echo -e "${GREEN}✓${NC} Monitoring stack uninstalled"
+        else
+            echo -e "${YELLOW}⚠${NC} Monitoring Helm release not found, skipping"
+        fi
+    else
+        echo -e "${YELLOW}⚠${NC} Namespace 'monitoring' not found, skipping"
+    fi
+
+    # Delete namespaces
+    echo ""
+    echo "Deleting namespaces..."
+    local namespaces_to_delete=""
+
+    if [ "$has_greenscale" == "true" ]; then
+        namespaces_to_delete="$namespaces_to_delete greenscale"
+    fi
+
+    if [ "$has_datastore" == "true" ]; then
+        namespaces_to_delete="$namespaces_to_delete datastore"
+    fi
+
+    if [ "$has_monitoring" == "true" ]; then
+        namespaces_to_delete="$namespaces_to_delete monitoring"
+    fi
+
+    if [ -n "$namespaces_to_delete" ]; then
+        $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" delete namespace $namespaces_to_delete --wait=true --timeout=120s
+        echo -e "${GREEN}✓${NC} Namespaces deleted"
+    else
+        echo -e "${YELLOW}⚠${NC} No namespaces to delete"
+    fi
+
+    echo ""
+    echo -e "${GREEN}✓${NC} Cleanup completed (VMs and k3s cluster preserved)"
+    echo "Waiting 5 seconds before redeployment..."
+    sleep 5
 }
 
 # Function to deploy etcd
@@ -266,9 +370,67 @@ deploy_etcd() {
     echo -e "${GREEN}✓${NC} etcd deployed successfully"
 }
 
+# Function to start etcd port-forward
+start_etcd_port_forward() {
+    print_header "Step 3: Setting Up Port-Forward for HVAC Zone Initialization"
+
+    echo "Starting port-forward for etcd..."
+
+    # Start port-forward in background
+    $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" \
+        -n datastore port-forward svc/etcd 2379:2379 \
+        > /tmp/greenscale-etcd-pf.log 2>&1 &
+
+    local pf_pid=$!
+    echo $pf_pid > "$ETCD_PF_PID_FILE"
+
+    echo "Port-forward started (PID: $pf_pid)"
+
+    # Wait for port-forward to be ready
+    echo "Waiting for port-forward to be accessible..."
+    local max_attempts=30
+    local attempt=0
+    while [ $attempt -lt $max_attempts ]; do
+        if curl -s -f "http://localhost:2379/health" > /dev/null 2>&1; then
+            echo -e "${GREEN}✓${NC} etcd port-forward is ready"
+            return 0
+        fi
+
+        # Check if process is still running
+        if ! ps -p $pf_pid > /dev/null 2>&1; then
+            echo -e "${RED}✗${NC} Port-forward process died"
+            cat /tmp/greenscale-etcd-pf.log
+            return 1
+        fi
+
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+
+    echo -e "${RED}✗${NC} etcd port-forward timeout"
+    return 1
+}
+
+# Function to initialize HVAC zones
+initialize_hvac_zones() {
+    print_header "Step 4: Initializing HVAC Zones"
+
+    echo "Running init-hvac-zones.sh..."
+
+    # Set environment variable for etcd endpoints
+    export ETCD_ENDPOINTS="localhost:2379"
+
+    if bash "${SCRIPT_DIR}/init-hvac-zones.sh"; then
+        echo -e "${GREEN}✓${NC} HVAC zones initialized successfully"
+    else
+        echo -e "${RED}✗${NC} HVAC zone initialization failed"
+        return 1
+    fi
+}
+
 # Function to deploy GreenScale services
 deploy_greenscale_services() {
-    print_header "Step 3: Deploying GreenScale Services"
+    print_header "Step 5: Deploying GreenScale Services"
 
     echo "Applying GreenScale manifests..."
     $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" apply -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/k8s-greenscale.yaml")"
@@ -287,8 +449,8 @@ deploy_greenscale_services() {
 }
 
 # Function to start port-forward
-start_port_forward() {
-    print_header "Step 4: Setting Up Port-Forward for Node Initialization"
+start_pms_port_forward() {
+    print_header "Step 6: Setting Up Port-Forward for Node Initialization"
 
     echo "Starting port-forward for power-management-service..."
 
@@ -298,7 +460,7 @@ start_port_forward() {
         > /tmp/greenscale-pms-pf.log 2>&1 &
 
     local pf_pid=$!
-    echo $pf_pid > "$PF_PID_FILE"
+    echo $pf_pid > "$PMS_PF_PID_FILE"
 
     echo "Port-forward started (PID: $pf_pid)"
 
@@ -329,7 +491,7 @@ start_port_forward() {
 
 # Function to initialize nodes
 initialize_nodes() {
-    print_header "Step 5: Initializing GreenScale Nodes"
+    print_header "Step 7: Initializing GreenScale Nodes"
 
     echo "Running init-greenscale-nodes.sh..."
 
@@ -346,7 +508,7 @@ initialize_nodes() {
 
 # Function to deploy monitoring stack
 deploy_monitoring() {
-    print_header "Step 6: Deploying Monitoring Stack"
+    print_header "Step 8: Deploying Monitoring Stack"
 
     echo "Adding Prometheus Helm repository..."
     $HELM_CMD repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true
@@ -373,7 +535,7 @@ deploy_monitoring() {
 
 # Function to verify deployment
 verify_deployment() {
-    print_header "Step 7: Verifying Deployment"
+    print_header "Step 9: Verifying Deployment"
 
     echo "Checking GreenScale pods..."
     $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" get pods -n greenscale
@@ -446,10 +608,13 @@ main() {
     # Execute deployment steps
     check_prerequisites
     deploy_etcd
+    start_etcd_port_forward
+    initialize_hvac_zones
+    cleanup_etcd_port_forward
     deploy_greenscale_services
-    start_port_forward
+    start_pms_port_forward
     initialize_nodes
-    cleanup_port_forward
+    cleanup_pms_port_forward
 
     if [ "$SKIP_MONITORING" != "true" ]; then
         deploy_monitoring

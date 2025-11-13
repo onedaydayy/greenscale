@@ -202,10 +202,19 @@ echo "Master IP: $MASTER_IP"
 # Update server address in kubeconfig
 # Note: Using IP instead of hostname because k3s certificate doesn't include hostname by default
 # To use hostname, k3s must be installed with --tls-san=k3s-master.mshome.net
-sed -i "s/127.0.0.1/$MASTER_IP/g" k3s-kubeconfig.yaml
 
-echo "✓ Kubeconfig saved to: k3s-kubeconfig.yaml"
-echo "✓ Server address: https://$MASTER_IP:6443"
+# Create a temporary file for sed output to ensure compatibility across platforms
+sed "s/127.0.0.1/$MASTER_IP/g" k3s-kubeconfig.yaml > k3s-kubeconfig.yaml.tmp
+mv k3s-kubeconfig.yaml.tmp k3s-kubeconfig.yaml
+
+# Verify the kubeconfig was updated correctly
+if grep -q "$MASTER_IP" k3s-kubeconfig.yaml; then
+    echo "✓ Kubeconfig saved to: $(pwd)/k3s-kubeconfig.yaml"
+    echo "✓ Server address: https://$MASTER_IP:6443"
+else
+    echo "✗ WARNING: Failed to update kubeconfig server address"
+    echo "  Manual fix: sed -i 's/127.0.0.1/$MASTER_IP/g' k3s-kubeconfig.yaml"
+fi
 echo ""
 
 echo "=================================================="

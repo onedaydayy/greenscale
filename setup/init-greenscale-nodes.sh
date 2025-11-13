@@ -177,7 +177,8 @@ register_node() {
     fi
 }
 
-# Register k3s-master (control plane)
+# Register k3s-master (control plane in cool zone)
+# HVAC Zone: hvac-zone-1 (20°C, cool - optimal for consolidation)
 register_node \
     "k3s-master" \
     "k3s-master" \
@@ -187,7 +188,8 @@ register_node \
     "US" \
     "hvac-zone-1"
 
-# Register k3s-agent1 (low-power worker)
+# Register k3s-agent1 (low-power worker in medium zone)
+# HVAC Zone: hvac-zone-2 (22°C, medium - normal operation)
 register_node \
     "k3s-agent1" \
     "k3s-agent1" \
@@ -197,7 +199,8 @@ register_node \
     "US" \
     "hvac-zone-2"
 
-# Register k3s-agent2 (high-power worker)
+# Register k3s-agent2 (high-power worker in hot zone)
+# HVAC Zone: hvac-zone-3 (26°C, hot - should be evacuated during consolidation)
 register_node \
     "k3s-agent2" \
     "k3s-agent2" \
