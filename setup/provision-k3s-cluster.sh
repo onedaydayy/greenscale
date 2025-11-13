@@ -1,7 +1,30 @@
 #!/bin/bash
-
 # GreenScale K3s Cluster Provisioning via vmEngine
-# This script uses the vmEngine gRPC service to provision Multipass VMs for k3s
+#
+# PURPOSE:
+#   Provisions heterogeneous Multipass VMs and installs k3s cluster
+#   - Creates 3 VMs: k3s-master (2CPU/2GB), k3s-agent1 (1CPU/1GB), k3s-agent2 (4CPU/4GB)
+#   - Installs k3s server on master and joins agent nodes
+#   - Generates k3s-kubeconfig.yaml for cluster access
+#
+# DEPLOYMENT FLOW:
+#   Step 1/3: ./setup/provision-k3s-cluster.sh
+#   Step 2/3: ./setup/load-images-to-k3s.sh --build --no-cache
+#   Step 3/3: ./setup/deploy-greenscale-cluster.sh
+#
+# USAGE:
+#   ./setup/provision-k3s-cluster.sh
+#
+# ENVIRONMENT:
+#   VMENGINE_HOST   - vmEngine gRPC address (default: localhost:5209)
+#
+# PREREQUISITES:
+#   - vmEngine service running (cd pkg/vmengine && dotnet run)
+#   - grpcurl, kubectl, multipass installed
+#
+# OUTPUT:
+#   - k3s-kubeconfig.yaml in project root
+#   - 3 Multipass VMs running k3s cluster
 
 set -e
 

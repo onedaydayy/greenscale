@@ -1,15 +1,37 @@
 #!/bin/bash
-# Script to build and load Docker images into all k3s nodes
+# GreenScale Docker Image Build and Distribution
 #
-# Features:
+# PURPOSE:
+#   Builds all GreenScale Docker images and loads them into k3s nodes
+#   - Builds 7 service images (decision-engine, consolidation-engine, etc.)
+#   - Transfers images to all k3s nodes via multipass
+#   - Imports images into containerd using ctr
+#
+# DEPLOYMENT FLOW:
+#   Step 1/3: ./setup/provision-k3s-cluster.sh
+#   Step 2/3: ./setup/load-images-to-k3s.sh --build --no-cache  <- YOU ARE HERE
+#   Step 3/3: ./setup/deploy-greenscale-cluster.sh
+#
+# USAGE:
+#   ./setup/load-images-to-k3s.sh                 # Load pre-built images
+#   ./setup/load-images-to-k3s.sh --build         # Build then load
+#   ./setup/load-images-to-k3s.sh --no-cache      # Rebuild from scratch
+#   ./setup/load-images-to-k3s.sh -b --no-cache   # Same as above
+#
+# OPTIONS:
+#   --build, -b    Build Docker images before loading
+#   --no-cache     Build without cache (implies --build)
+#   --help, -h     Show help message
+#
+# PREREQUISITES:
+#   - k3s cluster running (provision-k3s-cluster.sh)
+#   - docker or docker compose installed
+#   - multipass VMs accessible
+#
+# FEATURES:
 #   - Auto-detects WSL environment
 #   - Uses Windows multipass.exe in WSL
-#   - Converts paths for Windows tools
-#   - Optional image building with --build flag
-#
-# Usage:
-#   ./load-images-to-k3s.sh          # Load pre-built images
-#   ./load-images-to-k3s.sh --build  # Build images first, then load
+#   - Converts paths for Windows tools automatically
 
 set -e
 

@@ -2,7 +2,7 @@ grpcio==1.76.0
 grpcio-tools==1.76.0
 grpcio-health-checking==1.76.0
 grpcio-reflection==1.76.0
-prometheus-client
-requests
-kubernetes==34.1.0
-protobuf>=6.33.0
+prometheus-client>=0.23.1
+requests>=2.32.5
+kubernetes>=34.1.0
+protobuf>6.33.0
