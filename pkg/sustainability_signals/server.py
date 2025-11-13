@@ -1,15 +1,95 @@
 import os
 from concurrent import futures
 import logging
+import threading
+import time
 
 import grpc
 import etcd3
-from prometheus_client import Counter, Histogram, start_http_server
+import requests
+from prometheus_client import Counter, Histogram, Gauge, start_http_server
 import signals_pb2 as pb2
 import signals_pb2_grpc as pb2_grpc
 
 from carbon_provider import WattTimeProvider
 from thermal_provider import EtcdThermalProvider
+
+
+def _query_prometheus_multi(promql: str) -> list:
+    """Query Prometheus and return all result series.
+
+    Args:
+        promql: PromQL query string
+
+    Returns:
+        List of result dicts with 'metric' and 'value' keys, or empty list on failure
+    """
+    base = os.getenv(
+        "PROMETHEUS_BASE_URL",
+        "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090",
+    )
+    try:
+        r = requests.get(f"{base}/api/v1/query", params={"query": promql}, timeout=3)
+        r.raise_for_status()
+        data = r.json()["data"]["result"]
+        return data if data else []
+    except Exception as e:
+        logging.warning(f"Prometheus multi-query failed: {e}")
+        return []
+
+
+def _calculate_total_energy(total_energy_gauge):
+    """Calculate total cluster energy consumption from node power metrics.
+
+    Queries Prometheus for greenscale_node_power_consumption_watts,
+    aggregates all node power values, and updates the TOTAL_ENERGY gauge.
+
+    Args:
+        total_energy_gauge: Prometheus Gauge object to update
+    """
+    # Query for all node power metrics
+    query = "greenscale_node_power_consumption_watts"
+    results = _query_prometheus_multi(query)
+
+    if not results:
+        logging.debug("No power metrics found in Prometheus")
+        return
+
+    # Sum all node power values (watts)
+    total_power_watts = sum(float(r["value"][1]) for r in results)
+
+    # Convert watts to kilowatts
+    # Note: This represents instantaneous power consumption rate (kW)
+    # For dashboard purposes, this shows "if cluster runs at this power for 1h = X kWh"
+    total_power_kw = total_power_watts / 1000.0
+
+    # Update the gauge
+    total_energy_gauge.labels(cluster="greenscale").set(total_power_kw)
+
+    logging.debug(
+        f"Total cluster power: {total_power_watts:.2f}W ({total_power_kw:.3f}kW) "
+        f"across {len(results)} nodes"
+    )
+
+
+def _energy_monitoring_loop(total_energy_gauge):
+    """Background thread that periodically updates total energy consumption.
+
+    Runs every ENERGY_UPDATE_INTERVAL seconds (configurable via env var).
+
+    Args:
+        total_energy_gauge: Prometheus Gauge object to update
+    """
+    update_interval = int(os.getenv("ENERGY_UPDATE_INTERVAL", "30"))
+    logging.info(f"Energy monitoring thread started (update interval: {update_interval}s)")
+
+    while True:
+        try:
+            _calculate_total_energy(total_energy_gauge)
+        except Exception as e:
+            logging.error(f"Error in energy monitoring loop: {e}")
+
+        time.sleep(update_interval)
 
 
 class SustainabilitySignalsServicer(pb2_grpc.SustainabilitySignalsServicer):
@@ -20,9 +100,24 @@ class SustainabilitySignalsServicer(pb2_grpc.SustainabilitySignalsServicer):
     - Thermal data (temperature, humidity, energy) by HVAC zone
     """
 
+    # RPC performance metrics
     RPC_REQUESTS = Counter("sustainability_signals_rpc_requests_total", "Total RPC requests", ["method"])
     RPC_LATENCY = Histogram("sustainability_signals_rpc_latency_seconds", "RPC latency in seconds", ["method"])
     RPC_ERRORS = Counter("sustainability_signals_rpc_errors_total", "Total RPC errors", ["method", "error_type"])
+
+    # Dashboard metrics (required by Grafana dashboard)
+    CARBON_INTENSITY = Gauge(
+        "greenscale_carbon_intensity_gco2_kwh",
+        "Current carbon intensity in grams CO2 per kWh",
+        ["location", "provider"]
+    )
+    # Note: Total energy consumption will be calculated by aggregating node power metrics
+    # This is just a placeholder for now
+    TOTAL_ENERGY = Gauge(
+        "greenscale_total_energy_consumption_kwh",
+        "Total energy consumption across all nodes",
+        ["cluster"]
+    )
 
     def __init__(self, carbon_provider: WattTimeProvider, thermal_provider: EtcdThermalProvider):
         """Initialize the servicer with data providers.
@@ -58,6 +153,12 @@ class SustainabilitySignalsServicer(pb2_grpc.SustainabilitySignalsServicer):
                 if data.is_estimated:
                     source_parts.append("estimated")
                 source = ", ".join(source_parts)
+
+                # Update Prometheus gauge for dashboard
+                self.CARBON_INTENSITY.labels(
+                    location=request.location,
+                    provider=data.source
+                ).set(data.grams_co2_per_kwh)
 
                 return pb2.CarbonIntensityResponse(
                     grams_co2_per_kwh=data.grams_co2_per_kwh,
@@ -152,6 +253,17 @@ def serve():
     mport = int(os.getenv("METRICS_PORT", "9001"))
     start_http_server(mport)
     logging.info(f"SustainabilitySignals metrics server on :{mport}")
+
+    # Start background energy monitoring thread
+    # This thread will periodically query Prometheus and update the TOTAL_ENERGY gauge
+    energy_thread = threading.Thread(
+        target=_energy_monitoring_loop,
+        args=(SustainabilitySignalsServicer.TOTAL_ENERGY,),
+        daemon=True,
+        name="EnergyMonitor"
+    )
+    energy_thread.start()
+    logging.info("Energy monitoring background thread started")
 
     # Initialize etcd client (optional for demo mode)
     etcd_client = None
