@@ -106,7 +106,7 @@ spec:
       serviceAccountName: greenscale-controller
       containers:
         - name: consolidation-engine
-          image: greenscale/consolidation-engine:v6
+          image: greenscale/consolidation-engine:dev
           imagePullPolicy: IfNotPresent
           env:
             - name: PORT
@@ -263,6 +263,18 @@ spec:
       port: 9000
       targetPort: 9000
 ---
+# BMS Data Feeder - Standalone data producer service
+#
+# This service simulates a Building Management System (BMS) that generates
+# realistic HVAC zone thermal data. It acts as a data producer in the
+# sustainability signals pipeline:
+#
+#   BMS Data Feeder → etcd → Sustainability Signals → Decision/Consolidation Engines
+#   (this service)    (storage)   (consumer)          (clients)
+#
+# Source: pkg/bms_data_feeder/
+# Image built from: pkg/bms_data_feeder/Dockerfile
+# Documentation: pkg/bms_data_feeder/README.md
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -439,7 +451,6 @@ spec:
       labels:
         app: predictive-scaling-engine
     spec:
-      serviceAccountName: predictive-scaling-engine
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:

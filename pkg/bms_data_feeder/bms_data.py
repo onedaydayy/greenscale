@@ -316,17 +316,10 @@ def main():
         etcd_client.get("/_health_check")  # Test connection
         logging.info(f"Successfully connected to etcd at {host}:{port}")
     except Exception as e:
-        logging.warning(f"Failed to connect to etcd: {e}")
-        logging.warning("Running in MOCK MODE - data will not be persisted")
-        
-        # Create a mock etcd client
-        class MockEtcdClient:
-            def put(self, key, value):
-                logging.debug(f"[MOCK] Would write to etcd: {key}")
-            def get(self, key):
-                return None, None
-        
-        etcd_client = MockEtcdClient()
+        logging.error(f"Failed to connect to etcd at {host}:{port}: {e}")
+        logging.error("FATAL: etcd connection is required for BMS data feeder to operate")
+        logging.error("Please ensure etcd is running and accessible at the configured endpoint")
+        raise SystemExit(1) from e
 
     # Initialize BMS data feeder
     update_interval = int(os.getenv("UPDATE_INTERVAL_SECONDS", "30"))
