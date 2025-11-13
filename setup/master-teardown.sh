@@ -9,6 +9,40 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${SCRIPT_DIR}/.."
 KUBECONFIG_PATH="${PROJECT_ROOT}/k3s-kubeconfig.yaml"
 
+# Detect if running in WSL
+IS_WSL=false
+if grep -qi microsoft /proc/version 2>/dev/null; then
+  IS_WSL=true
+fi
+
+# Function to convert WSL path to Windows path
+wsl_to_windows_path() {
+  local wsl_path="$1"
+  if [[ "$IS_WSL" == "true" ]]; then
+    wslpath -w "$wsl_path" 2>/dev/null || echo "$wsl_path"
+  else
+    echo "$wsl_path"
+  fi
+}
+
+# Detect kubectl command (use .exe on Windows/WSL)
+if command -v kubectl.exe &> /dev/null; then
+    KUBECTL_CMD="kubectl.exe"
+elif command -v kubectl &> /dev/null; then
+    KUBECTL_CMD="kubectl"
+else
+    KUBECTL_CMD=""
+fi
+
+# Function to get kubeconfig path for kubectl (converts to Windows path if using kubectl.exe in WSL)
+get_kubeconfig_for_kubectl() {
+    if [[ "$KUBECTL_CMD" == "kubectl.exe" ]] && [[ "$IS_WSL" == "true" ]]; then
+        wsl_to_windows_path "$KUBECONFIG_PATH"
+    else
+        echo "$KUBECONFIG_PATH"
+    fi
+}
+
 echo "=================================================="
 echo "GreenScale Master Teardown"
 echo "Complete system cleanup"
@@ -113,21 +147,21 @@ if [ -f "$KUBECONFIG_PATH" ]; then
     echo "------------------------------------------------------"
 
     # Check if kubectl is available
-    if command -v kubectl &> /dev/null; then
+    if [ -n "$KUBECTL_CMD" ]; then
         # Delete all pods in default namespace with our test labels/names
-        TEST_PODS=$(kubectl --kubeconfig "$KUBECONFIG_PATH" get pods -n default -o name 2>/dev/null | grep -E "(auto-power-test|workload-|test-)" || true)
+        TEST_PODS=$($KUBECTL_CMD --kubeconfig "$(get_kubeconfig_for_kubectl)" get pods -n default -o name 2>/dev/null | grep -E "(auto-power-test|workload-|test-)" || true)
 
         if [ -n "$TEST_PODS" ]; then
             echo "Deleting test pods:"
             echo "$TEST_PODS" | sed 's/^/  - /'
 
-            kubectl --kubeconfig "$KUBECONFIG_PATH" delete pods -n default \
+            $KUBECTL_CMD --kubeconfig "$(get_kubeconfig_for_kubectl)" delete pods -n default \
                 -l app=test --ignore-not-found --timeout=30s 2>/dev/null || true
 
             # Force delete any remaining test pods
             for pod in $TEST_PODS; do
                 pod_name=$(echo $pod | cut -d'/' -f2)
-                kubectl --kubeconfig "$KUBECONFIG_PATH" delete pod "$pod_name" -n default \
+                $KUBECTL_CMD --kubeconfig "$(get_kubeconfig_for_kubectl)" delete pod "$pod_name" -n default \
                     --ignore-not-found --force --grace-period=0 2>/dev/null || true
             done
 
@@ -201,15 +235,15 @@ if [ "$CLEAN_ETCD_DATA" = true ] && [ -f "$KUBECONFIG_PATH" ]; then
     echo "Step 5: Cleaning etcd persistent data"
     echo "------------------------------------------------------"
 
-    if command -v kubectl &> /dev/null; then
+    if [ -n "$KUBECTL_CMD" ]; then
         # Delete PVCs in datastore namespace
-        ETCD_PVCS=$(kubectl --kubeconfig "$KUBECONFIG_PATH" get pvc -n datastore -o name 2>/dev/null || true)
+        ETCD_PVCS=$($KUBECTL_CMD --kubeconfig "$(get_kubeconfig_for_kubectl)" get pvc -n datastore -o name 2>/dev/null || true)
 
         if [ -n "$ETCD_PVCS" ]; then
             echo "Deleting etcd PVCs:"
             echo "$ETCD_PVCS" | sed 's/^/  - /'
 
-            kubectl --kubeconfig "$KUBECONFIG_PATH" delete pvc --all -n datastore --timeout=30s || true
+            $KUBECTL_CMD --kubeconfig "$(get_kubeconfig_for_kubectl)" delete pvc --all -n datastore --timeout=30s || true
             echo -e "${GREEN}✓${NC} etcd persistent data removed"
         else
             echo -e "${YELLOW}○${NC} No etcd PVCs found"
@@ -310,7 +344,16 @@ echo ""
 echo "To redeploy GreenScale from scratch:"
 echo "  1. Start vmEngine: cd pkg/vmengine && ASPNETCORE_URLS=\"http://0.0.0.0:5209\" dotnet run"
 echo "  2. Provision cluster: ./setup/provision-k3s-cluster.sh"
-echo "  3. Initialize nodes: ./setup/init-greenscale-nodes.sh"
-echo "  4. Build images: docker compose build"
-echo "  5. Deploy services: kubectl --kubeconfig k3s-kubeconfig.yaml apply -f deploy/k8s/"
+echo "  3. Build and load images: ./load-images-to-k3s.sh --build"
+echo "  4. Deploy everything: ./setup/deploy-greenscale-cluster.sh"
+echo ""
+echo "Or deploy manually:"
+if [ -n "$KUBECTL_CMD" ]; then
+    echo "  - Deploy etcd: $KUBECTL_CMD --kubeconfig k3s-kubeconfig.yaml apply -f deploy/k8s/etcd-official.yaml"
+    echo "  - Deploy services: $KUBECTL_CMD --kubeconfig k3s-kubeconfig.yaml apply -f deploy/k8s/k8s-greenscale.yaml"
+else
+    echo "  - Deploy etcd: kubectl --kubeconfig k3s-kubeconfig.yaml apply -f deploy/k8s/etcd-official.yaml"
+    echo "  - Deploy services: kubectl --kubeconfig k3s-kubeconfig.yaml apply -f deploy/k8s/k8s-greenscale.yaml"
+fi
+echo "  - Initialize nodes: ./setup/init-greenscale-nodes.sh (with port-forward active)"
 echo ""

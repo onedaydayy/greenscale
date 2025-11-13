@@ -7,6 +7,15 @@ set -e
 
 VMENGINE_HOST="${VMENGINE_HOST:-localhost:5209}"
 
+# Detect multipass command (use .exe on Windows/WSL)
+if command -v multipass.exe &> /dev/null; then
+    MULTIPASS_CMD="multipass.exe"
+elif command -v multipass &> /dev/null; then
+    MULTIPASS_CMD="multipass"
+else
+    MULTIPASS_CMD=""
+fi
+
 echo "=================================================="
 echo "GreenScale K3s Cluster Cleanup"
 echo "Using vmEngine at: $VMENGINE_HOST"
@@ -59,8 +68,13 @@ delete_vm_multipass() {
 
     echo "Deleting VM: $vm_name"
 
-    if multipass list | grep -q "$vm_name"; then
-        multipass delete "$vm_name" --purge
+    if [ -z "$MULTIPASS_CMD" ]; then
+        echo "✗ ERROR: multipass command not found"
+        return 1
+    fi
+
+    if $MULTIPASS_CMD list | grep -q "$vm_name"; then
+        $MULTIPASS_CMD delete "$vm_name" --purge
         echo "✓ VM $vm_name deleted successfully"
     else
         echo "○ VM $vm_name does not exist"
@@ -96,7 +110,7 @@ echo "=================================================="
 echo ""
 echo "To verify all VMs are deleted:"
 if [ "$USE_MULTIPASS" == "true" ]; then
-    echo "  multipass list"
+    echo "  $MULTIPASS_CMD list"
 else
     echo "  grpcurl -plaintext -d '{}' $VMENGINE_HOST vmmanager.VmManager/ListVms"
 fi

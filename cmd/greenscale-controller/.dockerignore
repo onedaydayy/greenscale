@@ -1,0 +1,28 @@
+# Ignore compiled proto files (compiled at build time in Dockerfile)
+*_pb2.py
+*_pb2_grpc.py
+
+# Ignore Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Ignore test files
+test/
+test_*.py
+
+# Ignore IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Ignore documentation
+*.md
+
+# Ignore git files
+.git/
+.gitignore

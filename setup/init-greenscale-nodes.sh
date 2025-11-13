@@ -9,6 +9,40 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KUBECONFIG_PATH="${SCRIPT_DIR}/../k3s-kubeconfig.yaml"
 PMS_URL="${PMS_URL:-http://localhost:8080}"
 
+# Detect if running in WSL
+IS_WSL=false
+if grep -qi microsoft /proc/version 2>/dev/null; then
+  IS_WSL=true
+fi
+
+# Function to convert WSL path to Windows path
+wsl_to_windows_path() {
+  local wsl_path="$1"
+  if [[ "$IS_WSL" == "true" ]]; then
+    wslpath -w "$wsl_path" 2>/dev/null || echo "$wsl_path"
+  else
+    echo "$wsl_path"
+  fi
+}
+
+# Detect kubectl command (use .exe on Windows/WSL)
+if command -v kubectl.exe &> /dev/null; then
+    KUBECTL_CMD="kubectl.exe"
+elif command -v kubectl &> /dev/null; then
+    KUBECTL_CMD="kubectl"
+else
+    KUBECTL_CMD=""
+fi
+
+# Function to get kubeconfig path for kubectl (converts to Windows path if using kubectl.exe in WSL)
+get_kubeconfig_for_kubectl() {
+    if [[ "$KUBECTL_CMD" == "kubectl.exe" ]] && [[ "$IS_WSL" == "true" ]]; then
+        wsl_to_windows_path "$KUBECONFIG_PATH"
+    else
+        echo "$KUBECONFIG_PATH"
+    fi
+}
+
 echo "=================================================="
 echo "GreenScale Node Registration"
 echo "=================================================="
@@ -16,7 +50,7 @@ echo ""
 echo "Power Management Service URL: $PMS_URL"
 echo ""
 
-# Check if kubeconfig exists
+# Check if kubeconfig exists (using WSL path for file check)
 if [ ! -f "$KUBECONFIG_PATH" ]; then
     echo "ERROR: kubeconfig not found at $KUBECONFIG_PATH"
     echo "Please run provision-k3s-cluster.sh first"
@@ -24,7 +58,7 @@ if [ ! -f "$KUBECONFIG_PATH" ]; then
 fi
 
 # Check if kubectl is available
-if ! command -v kubectl &> /dev/null; then
+if [ -z "$KUBECTL_CMD" ]; then
     echo "ERROR: kubectl is not installed"
     exit 1
 fi
@@ -64,7 +98,7 @@ if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
     echo "ERROR: Power management service is not available at $PMS_URL"
     echo ""
     echo "Make sure it's running:"
-    echo "  Option 1 (port-forward): kubectl --kubeconfig $KUBECONFIG_PATH -n greenscale port-forward svc/power-management-service 8080:8000"
+    echo "  Option 1 (port-forward): $KUBECTL_CMD --kubeconfig $(get_kubeconfig_for_kubectl) -n greenscale port-forward svc/power-management-service 8080:8000"
     echo "  Option 2 (local dev):    cd pkg/power_management_service && uvicorn main:app --port 8000"
     exit 1
 fi
@@ -192,6 +226,6 @@ fi
 echo ""
 echo "Next steps:"
 echo "  1. Verify nodes: curl $PMS_URL/nodes | jq"
-echo "  2. Deploy GreenScale services: kubectl --kubeconfig $KUBECONFIG_PATH apply -f deploy/k8s/k8s-greenscale.yaml"
+echo "  2. Deploy GreenScale services: $KUBECTL_CMD --kubeconfig $(get_kubeconfig_for_kubectl) apply -f deploy/k8s/k8s-greenscale.yaml"
 echo "  3. Create test workload and watch scheduling decisions"
 echo ""
