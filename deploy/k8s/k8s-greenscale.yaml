@@ -103,9 +103,10 @@ spec:
                   matchLabels:
                     app: consolidation-engine
                 topologyKey: kubernetes.io/hostname
+      serviceAccountName: greenscale-controller
       containers:
         - name: consolidation-engine
-          image: greenscale/consolidation-engine:v5
+          image: greenscale/consolidation-engine:v6
           imagePullPolicy: IfNotPresent
           env:
             - name: PORT
@@ -120,37 +121,6 @@ spec:
               value: "z0"
             - name: METRICS_PORT
               value: "9000"
-            # Consolidation thresholds (configurable)
-            - name: LOW_UTILIZATION_THRESHOLD
-              value: "0.3"
-            - name: HIGH_UTILIZATION_THRESHOLD
-              value: "0.8"
-            - name: HIGH_CARBON_THRESHOLD
-              value: "200"
-            - name: HIGH_TEMP_THRESHOLD
-              value: "28"
-            # Cost optimization
-            - name: ENERGY_COST_PER_KWH
-              value: "0.12"
-            - name: CARBON_CREDIT_PER_TON
-              value: "50"
-            - name: NODE_POWER_WATTS
-              value: "400"
-            # Multi-zone configuration
-            - name: ZONE_MAPPING
-              value: '{"z0": "us-west", "z1": "us-east", "z2": "eu-central"}'
-            - name: ZONE_TEMP_THRESHOLDS
-              value: '{"z0": 28, "z1": 30, "z2": 26}'
-            # Historical analysis
-            - name: HISTORY_RETENTION_DAYS
-              value: "30"
-            - name: HISTORY_FILE
-              value: "/tmp/consolidation_history.json"
-            # Integration endpoints
-            - name: POWER_MANAGEMENT_URL
-              value: "http://power-management-service.greenscale.svc.cluster.local:8000"
-            - name: PROMETHEUS_BASE_URL
-              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
             # Consolidation thresholds (configurable)
             - name: LOW_UTILIZATION_THRESHOLD
               value: "0.3"
@@ -422,16 +392,19 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch", "patch", "update"]
+    verbs: ["get", "list", "watch", "patch", "update", "delete"]
   - apiGroups: [""]
     resources: ["pods/binding"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["bindings"]
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "patch", "update"]
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
