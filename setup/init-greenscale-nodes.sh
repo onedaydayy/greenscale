@@ -125,22 +125,56 @@ register_node() {
     echo "  Location:   $location"
     echo "  HVAC Zone:  $hvac_zone"
 
-    # Calculate power draw based on CPU cores (rough estimate: 50W base + 15W per core)
-    power_draw=$((50 + cpus * 15))
+    # Set realistic hardware specifications based on node
+    # Using representative CPU models with realistic TDP and power characteristics
+    case $node_id in
+        "k3s-master")
+            cpu_model="Intel Xeon E5-2670 v2"
+            cpu_tdp=115
+            power_idle=45
+            power_max=95
+            boot_time=45
+            ;;
+        "k3s-agent1")
+            cpu_model="Intel Pentium G4400"
+            cpu_tdp=54
+            power_idle=30
+            power_max=65
+            boot_time=40
+            ;;
+        "k3s-agent2")
+            cpu_model="AMD EPYC 7402P"
+            cpu_tdp=180
+            power_idle=60
+            power_max=150
+            boot_time=50
+            ;;
+        *)
+            # Default fallback values
+            cpu_model="Generic CPU"
+            cpu_tdp=$((cpus * 65))
+            power_idle=$((40 + cpus * 10))
+            power_max=$((60 + cpus * 20))
+            boot_time=45
+            ;;
+    esac
 
-    # Boot time estimate (30-60 seconds)
-    boot_time=45
+    echo "  CPU Model:  $cpu_model (TDP: ${cpu_tdp}W)"
+    echo "  Power:      ${power_idle}W idle, ${power_max}W max"
 
-    # Create JSON payload
+    # Create JSON payload with enhanced hardware metadata
     payload=$(jq -n \
         --arg node_id "$node_id" \
         --arg multipass_vm "$multipass_vm_name" \
         --arg zone "$zone" \
         --arg location "$location" \
         --arg hvac_zone "$hvac_zone" \
+        --arg cpu_model "$cpu_model" \
         --argjson cpus "$cpus" \
         --argjson memory_gb "$memory_gb" \
-        --argjson power_draw "$power_draw" \
+        --argjson cpu_tdp "$cpu_tdp" \
+        --argjson power_idle "$power_idle" \
+        --argjson power_max "$power_max" \
         --argjson boot_time "$boot_time" \
         '{
             node_id: $node_id,
@@ -151,9 +185,12 @@ register_node() {
             hvac_zone: $hvac_zone,
             hardware: {
                 cpu_cores: $cpus,
+                cpu_model: $cpu_model,
+                cpu_tdp_watts: $cpu_tdp,
                 memory_gb: $memory_gb,
                 disk_gb: 20,
-                power_draw_watts: $power_draw,
+                power_draw_idle_watts: $power_idle,
+                power_draw_max_watts: $power_max,
                 boot_time_seconds: $boot_time
             }
         }')

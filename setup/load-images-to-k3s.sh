@@ -224,6 +224,7 @@ $DOCKER_BIN save greenscale/decision-engine:dev -o decision-engine.tar
 $DOCKER_BIN save greenscale/consolidation-engine:dev -o consolidation-engine.tar
 $DOCKER_BIN save greenscale/sustainability-signals:dev -o sustainability-signals.tar
 $DOCKER_BIN save greenscale/power-management-service:dev -o power-management-service.tar
+$DOCKER_BIN save greenscale/power-monitor:dev -o power-monitor.tar
 $DOCKER_BIN save greenscale/controller:dev -o controller.tar
 $DOCKER_BIN save greenscale/bms-data-feeder:dev -o bms-data-feeder.tar
 $DOCKER_BIN save greenscale/predictive-scaling-engine:dev -o predictive-scaling-engine.tar
@@ -235,7 +236,7 @@ echo ""
 nodes=("k3s-master" "k3s-agent1" "k3s-agent2")
 
 # Array of image tar files
-images=("decision-engine.tar" "consolidation-engine.tar" "sustainability-signals.tar" "power-management-service.tar" "controller.tar" "bms-data-feeder.tar" "predictive-scaling-engine.tar")
+images=("decision-engine.tar" "consolidation-engine.tar" "sustainability-signals.tar" "power-management-service.tar" "power-monitor.tar" "controller.tar" "bms-data-feeder.tar" "predictive-scaling-engine.tar")
 
 # Step 2: Transfer and import images to each node
 echo "📤 Step 2/4: Transferring images to k3s nodes..."
@@ -280,7 +281,7 @@ done
 
 echo ""
 echo "🧹 Step 3/4: Cleaning up local tar files..."
-rm -f decision-engine.tar consolidation-engine.tar sustainability-signals.tar power-management-service.tar controller.tar bms-data-feeder.tar predictive-scaling-engine.tar
+rm -f decision-engine.tar consolidation-engine.tar sustainability-signals.tar power-management-service.tar power-monitor.tar controller.tar bms-data-feeder.tar predictive-scaling-engine.tar
 echo "   ✅ Local cleanup complete"
 
 echo ""

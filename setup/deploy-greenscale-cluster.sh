@@ -534,9 +534,14 @@ deploy_predictive_engine_pvc() {
 deploy_greenscale_services() {
     print_header "Step 6: Deploying GreenScale Services"
 
-    echo "Applying vmEngine host service (for Windows host access)..."
-    $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" apply -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/vmengine-host-service.yaml")"
-    echo -e "${GREEN}✓${NC} vmEngine host service deployed"
+    # Skip vmEngine host service if it doesn't exist (optional for Windows)
+    if [ -f "${PROJECT_ROOT}/deploy/k8s/vmengine-host-service.yaml" ]; then
+        echo "Applying vmEngine host service (for Windows host access)..."
+        $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" apply -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/vmengine-host-service.yaml")"
+        echo -e "${GREEN}✓${NC} vmEngine host service deployed"
+    else
+        echo "⊘ Skipping vmEngine host service (not needed on Linux)"
+    fi
 
     echo ""
     echo "Applying GreenScale manifests..."

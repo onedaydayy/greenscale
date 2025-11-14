@@ -58,6 +58,23 @@ services:
     networks:
       - greenscale
 
+  power_monitor:
+    build:
+      context: ./pkg/power_monitor
+    image: greenscale/power-monitor:dev
+    container_name: power_monitor
+    environment:
+      - PROMETHEUS_BASE_URL=http://prometheus:9090
+      - ETCD_ENDPOINTS=etcd:2379
+      - SUSTAINABILITY_SIGNALS_ADDR=sustainability_signals:50053
+      - METRICS_PORT=9003
+      - UPDATE_INTERVAL_SECONDS=30
+      - DEFAULT_CARBON_INTENSITY=300.0
+    ports:
+      - "9003:9003"
+    networks:
+      - greenscale
+
   vmengine:
     build:
       context: ./pkg/vmengine
