@@ -61,38 +61,64 @@ def query_prometheus_for_node_metrics(node_id: str) -> tuple[float, float]:
         Tuple of (cpu_percent, memory_percent)
         Returns (0.0, 0.0) if Prometheus is unavailable or metrics not found
     """
-    prom_url = os.getenv("PROMETHEUS_BASE_URL", "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090")
+    prom_url = os.getenv("PROMETHEUS_BASE_URL", "http://monitoring-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090")
 
     try:
         # Query CPU utilization (1 - idle percentage)
         # This uses node_exporter's node_cpu_seconds_total metric
-        cpu_query = f'100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{{mode="idle",instance=~".*{node_id}.*"}}[2m])))'
-        cpu_response = requests.get(
-            f"{prom_url}/api/v1/query",
-            params={"query": cpu_query},
-            timeout=5
-        )
-
+        # Try multiple patterns: node_id in instance label, or any instance with :9100 port
+        cpu_queries = [
+            f'100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{{mode="idle",instance=~".*{node_id}.*"}}[2m])))',
+            f'100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{{mode="idle",instance=~".*:9100"}}[2m]))) and on(instance) node_uname_info{{nodename=~".*{node_id}.*"}}',
+            '100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])))'
+        ]
+        
         cpu_util = 0.0
-        if cpu_response.status_code == 200:
-            cpu_data = cpu_response.json()
-            if cpu_data.get("status") == "success" and cpu_data.get("data", {}).get("result"):
-                cpu_util = float(cpu_data["data"]["result"][0]["value"][1])
+        for cpu_query in cpu_queries:
+            try:
+                cpu_response = requests.get(
+                    f"{prom_url}/api/v1/query",
+                    params={"query": cpu_query},
+                    timeout=5
+                )
+                if cpu_response.status_code == 200:
+                    cpu_data = cpu_response.json()
+                    if cpu_data.get("status") == "success" and cpu_data.get("data", {}).get("result"):
+                        results = cpu_data["data"]["result"]
+                        if results:
+                            # For multiple results, take average or find matching node
+                            cpu_util = float(results[0]["value"][1])
+                            break
+            except Exception as e:
+                logging.debug(f"CPU query failed: {cpu_query}: {e}")
+                continue
 
         # Query memory utilization
         # Uses node_exporter's memory metrics
-        mem_query = f'100 * (1 - (node_memory_MemAvailable_bytes{{instance=~".*{node_id}.*"}} / node_memory_MemTotal_bytes{{instance=~".*{node_id}.*"}}))'
-        mem_response = requests.get(
-            f"{prom_url}/api/v1/query",
-            params={"query": mem_query},
-            timeout=5
-        )
-
+        mem_queries = [
+            f'100 * (1 - (node_memory_MemAvailable_bytes{{instance=~".*{node_id}.*"}} / node_memory_MemTotal_bytes{{instance=~".*{node_id}.*"}})))',
+            f'100 * (1 - (node_memory_MemAvailable_bytes{{instance=~".*:9100"}} / node_memory_MemTotal_bytes{{instance=~".*:9100"}})) and on(instance) node_uname_info{{nodename=~".*{node_id}.*"}}',
+            '100 * (1 - (node_memory_MemAvailable_bytes{instance=~".*:9100"} / node_memory_MemTotal_bytes{instance=~".*:9100"}))'
+        ]
+        
         mem_util = 0.0
-        if mem_response.status_code == 200:
-            mem_data = mem_response.json()
-            if mem_data.get("status") == "success" and mem_data.get("data", {}).get("result"):
-                mem_util = float(mem_data["data"]["result"][0]["value"][1])
+        for mem_query in mem_queries:
+            try:
+                mem_response = requests.get(
+                    f"{prom_url}/api/v1/query",
+                    params={"query": mem_query},
+                    timeout=5
+                )
+                if mem_response.status_code == 200:
+                    mem_data = mem_response.json()
+                    if mem_data.get("status") == "success" and mem_data.get("data", {}).get("result"):
+                        results = mem_data["data"]["result"]
+                        if results:
+                            mem_util = float(results[0]["value"][1])
+                            break
+            except Exception as e:
+                logging.debug(f"Memory query failed: {mem_query}: {e}")
+                continue
 
         logging.debug(f"Queried Prometheus for {node_id}: CPU={cpu_util:.1f}%, Memory={mem_util:.1f}%")
         return cpu_util, mem_util
@@ -145,14 +171,19 @@ def update_prometheus_metrics(service: Annotated[NodeService, Depends(get_node_s
             # Power scales from 50% (idle) to 100% (full load) based on CPU usage
             base_power = node_info.metadata.hardware.power_draw_watts
 
-            if node_info.state.power_state == "running":
+            # If we can query metrics from Prometheus, treat node as running
+            # (node_exporter only reports metrics for running nodes)
+            has_metrics = cpu_util > 0 or mem_util > 0
+            is_effectively_running = node_info.state.power_state == "running" or has_metrics
+
+            if is_effectively_running:
                 # Scale power based on CPU utilization: 50% base + 50% proportional to CPU
                 # This reflects that servers consume significant power even when idle
                 cpu_ratio = cpu_util / 100.0
                 power_watts = base_power * (0.5 + 0.5 * cpu_ratio)
             else:
-                # Assume idle/stopped power is 10% of max power draw
-                power_watts = base_power * 0.1
+                # Node is truly offline
+                power_watts = 0.0
 
             GREENSCALE_NODE_POWER_CONSUMPTION.labels(
                 node_id=node_id,

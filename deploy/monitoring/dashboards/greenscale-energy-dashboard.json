@@ -399,17 +399,70 @@
         }
       ],
       "title": "Node Power Status",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "text": "🔴 STOPPED",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "🟢 RUNNING",
+                  "color": "green"
+                },
+                "2": {
+                  "text": "🟡 STANDBY",
+                  "color": "yellow"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "custom": {
+            "displayMode": "list",
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          }
+        ]
+      },
       "transformations": [
         {
           "id": "organize",
           "options": {
             "excludeByName": {
               "Time": true,
-              "__name__": true
+              "__name__": true,
+              "container": true,
+              "endpoint": true,
+              "instance": true,
+              "job": true,
+              "namespace": true,
+              "pod": true,
+              "service": true
             },
-            "indexByName": {},
+            "indexByName": {
+              "node_id": 0,
+              "vm_name": 1,
+              "zone": 2,
+              "Value": 3
+            },
             "renameByName": {
-              "Value": "Status",
+              "Value": "Power State",
               "node_id": "Node ID",
               "vm_name": "VM Name",
               "zone": "Zone"
@@ -2166,7 +2219,7 @@
     }
   ],
   "preload": false,
-  "refresh": "10s",
+  "refresh": "30s",
   "schemaVersion": 42,
   "tags": [
     "greenscale",

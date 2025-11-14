@@ -11,7 +11,11 @@ namespace vmEngine.Providers;
 public class CliMultipassProvider : IMultipassProvider
 {
     private readonly ILogger<CliMultipassProvider> _logger;
-    private const string MultipassExecutable = "multipass";
+    private static readonly string MultipassExecutable = 
+        Environment.GetEnvironmentVariable("WSL_DISTRO_NAME") != null || 
+        OperatingSystem.IsWindows() 
+            ? "multipass.exe" 
+            : "multipass";
 
     public CliMultipassProvider(ILogger<CliMultipassProvider> logger)
     {
