@@ -113,7 +113,7 @@ spec:
               value: "50052"
             - name: SUSTAINABILITY_SIGNALS_ADDR
               value: "sustainability-signals.greenscale.svc.cluster.local:50053"
-            - name: PREDICTIVE_SCALING_ADDR
+            - name: PREDICTIVE_ENGINE_ADDR
               value: "predictive-scaling-engine.greenscale.svc.cluster.local:50054"
             - name: DEFAULT_LOCATION
               value: "local"
@@ -352,8 +352,6 @@ spec:
               value: "30"
             - name: SIMULATE_SHUTDOWN_TIME
               value: "10"
-            - name: VMENGINE_ADDR
-              value: "10.136.144.1:5209"
             - name: PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION
               value: "python"
 ---

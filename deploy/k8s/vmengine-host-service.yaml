@@ -1,0 +1,28 @@
+---
+# Service pointing to vmEngine running on Windows host
+# This allows pods in the k3s cluster to access vmEngine via DNS name
+apiVersion: v1
+kind: Service
+metadata:
+  name: vmengine
+  namespace: greenscale
+spec:
+  clusterIP: None  # Headless service
+  ports:
+  - protocol: TCP
+    port: 5209
+    targetPort: 5209
+  type: ClusterIP
+---
+# Endpoint pointing to Windows host IP where vmEngine is running
+# The IP 192.168.160.1 is the Multipass network gateway (Windows host)
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: vmengine
+  namespace: greenscale
+subsets:
+  - addresses:
+    - ip: 192.168.160.1  # Windows host IP accessible from Multipass VMs
+    ports:
+    - port: 5209

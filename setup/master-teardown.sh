@@ -57,7 +57,7 @@ NC='\033[0m' # No Color
 
 # Parse command line arguments
 CLEAN_DOCKER=false
-STOP_VMENGINE=true
+STOP_VMENGINE=false
 CLEAN_ETCD_DATA=false
 
 while [[ $# -gt 0 ]]; do
@@ -66,8 +66,8 @@ while [[ $# -gt 0 ]]; do
             CLEAN_DOCKER=true
             shift
             ;;
-        --keep-vmengine)
-            STOP_VMENGINE=false
+        --stop-vmengine)
+            STOP_VMENGINE=true
             shift
             ;;
         --clean-etcd-data)
@@ -79,7 +79,7 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Options:"
             echo "  --clean-docker      Remove built Docker images"
-            echo "  --keep-vmengine     Don't stop vmEngine process"
+            echo "  --stop-vmengine     Stop vmEngine process after cleanup"
             echo "  --clean-etcd-data   Remove etcd persistent data"
             echo "  --help              Show this help message"
             exit 0
@@ -99,51 +99,11 @@ echo "  Clean etcd data: $CLEAN_ETCD_DATA"
 echo ""
 
 # ============================================================================
-# Step 1: Stop vmEngine process on host
-# ============================================================================
-
-if [ "$STOP_VMENGINE" = true ]; then
-    echo "Step 1: Stopping vmEngine process"
-    echo "------------------------------------------------------"
-
-    VMENGINE_PIDS=$(pgrep -f "dotnet run.*vmengine" || true)
-
-    if [ -n "$VMENGINE_PIDS" ]; then
-        echo "Found vmEngine process(es): $VMENGINE_PIDS"
-        for pid in $VMENGINE_PIDS; do
-            echo "  Killing PID $pid..."
-            kill $pid 2>/dev/null || true
-            sleep 1
-
-            # Force kill if still running
-            if ps -p $pid > /dev/null 2>&1; then
-                echo "  Force killing PID $pid..."
-                kill -9 $pid 2>/dev/null || true
-            fi
-        done
-        echo -e "${GREEN}✓${NC} vmEngine process stopped"
-    else
-        echo -e "${YELLOW}○${NC} No vmEngine process found"
-    fi
-
-    # Clean up vmEngine log
-    if [ -f /tmp/vmengine.log ]; then
-        rm -f /tmp/vmengine.log
-        echo "✓ Removed vmEngine log"
-    fi
-
-    echo ""
-else
-    echo -e "${YELLOW}⊘ Skipping vmEngine shutdown (--keep-vmengine)${NC}"
-    echo ""
-fi
-
-# ============================================================================
-# Step 2: Delete test workloads in default namespace
+# Step 1: Delete test workloads in default namespace
 # ============================================================================
 
 if [ -f "$KUBECONFIG_PATH" ]; then
-    echo "Step 2: Cleaning up test workloads"
+    echo "Step 1: Cleaning up test workloads"
     echo "------------------------------------------------------"
 
     # Check if kubectl is available
@@ -176,10 +136,10 @@ if [ -f "$KUBECONFIG_PATH" ]; then
 fi
 
 # ============================================================================
-# Step 3: Run main GreenScale teardown
+# Step 2: Run main GreenScale teardown
 # ============================================================================
 
-echo "Step 3: Running GreenScale teardown"
+echo "Step 2: Running GreenScale teardown"
 echo "------------------------------------------------------"
 
 if [ -f "${SCRIPT_DIR}/teardown-greenscale.sh" ]; then
@@ -191,11 +151,11 @@ fi
 echo ""
 
 # ============================================================================
-# Step 4: Clean up Docker images (optional)
+# Step 3: Clean up Docker images (optional)
 # ============================================================================
 
 if [ "$CLEAN_DOCKER" = true ]; then
-    echo "Step 4: Cleaning up Docker images"
+    echo "Step 3: Cleaning up Docker images"
     echo "------------------------------------------------------"
 
     if command -v docker &> /dev/null; then
@@ -228,11 +188,11 @@ else
 fi
 
 # ============================================================================
-# Step 5: Clean up etcd persistent data (optional)
+# Step 4: Clean up etcd persistent data (optional)
 # ============================================================================
 
 if [ "$CLEAN_ETCD_DATA" = true ] && [ -f "$KUBECONFIG_PATH" ]; then
-    echo "Step 5: Cleaning etcd persistent data"
+    echo "Step 4: Cleaning etcd persistent data"
     echo "------------------------------------------------------"
 
     if [ -n "$KUBECTL_CMD" ]; then
@@ -258,10 +218,10 @@ else
 fi
 
 # ============================================================================
-# Step 6: Clean up proto build artifacts
+# Step 5: Clean up proto build artifacts
 # ============================================================================
 
-echo "Step 6: Cleaning proto build artifacts"
+echo "Step 5: Cleaning proto build artifacts"
 echo "------------------------------------------------------"
 
 PROTO_ARTIFACTS=(
@@ -290,10 +250,10 @@ fi
 echo ""
 
 # ============================================================================
-# Step 7: Clean up temporary test files
+# Step 6: Clean up temporary test files
 # ============================================================================
 
-echo "Step 7: Cleaning temporary test files"
+echo "Step 6: Cleaning temporary test files"
 echo "------------------------------------------------------"
 
 TEMP_FILES=(
@@ -318,6 +278,46 @@ fi
 echo ""
 
 # ============================================================================
+# Step 7: Stop vmEngine process on host
+# ============================================================================
+
+if [ "$STOP_VMENGINE" = true ]; then
+    echo "Step 7: Stopping vmEngine process"
+    echo "------------------------------------------------------"
+
+    VMENGINE_PIDS=$(pgrep -f "dotnet run.*vmengine" || true)
+
+    if [ -n "$VMENGINE_PIDS" ]; then
+        echo "Found vmEngine process(es): $VMENGINE_PIDS"
+        for pid in $VMENGINE_PIDS; do
+            echo "  Killing PID $pid..."
+            kill $pid 2>/dev/null || true
+            sleep 1
+
+            # Force kill if still running
+            if ps -p $pid > /dev/null 2>&1; then
+                echo "  Force killing PID $pid..."
+                kill -9 $pid 2>/dev/null || true
+            fi
+        done
+        echo -e "${GREEN}✓${NC} vmEngine process stopped"
+    else
+        echo -e "${YELLOW}○${NC} No vmEngine process found"
+    fi
+
+    # Clean up vmEngine log
+    if [ -f /tmp/vmengine.log ]; then
+        rm -f /tmp/vmengine.log
+        echo "✓ Removed vmEngine log"
+    fi
+
+    echo ""
+else
+    echo -e "${YELLOW}⊘ Skipping vmEngine shutdown (use --stop-vmengine to enable)${NC}"
+    echo ""
+fi
+
+# ============================================================================
 # Summary
 # ============================================================================
 
@@ -326,11 +326,14 @@ echo -e "${GREEN}✓ Master Teardown Complete!${NC}"
 echo "=================================================="
 echo ""
 echo "Summary of actions:"
-echo "  ✓ vmEngine process stopped"
 echo "  ✓ Test workloads cleaned up"
 echo "  ✓ GreenScale services removed"
 echo "  ✓ k3s cluster destroyed"
 echo "  ✓ Local artifacts cleaned"
+
+if [ "$STOP_VMENGINE" = true ]; then
+    echo "  ✓ vmEngine process stopped"
+fi
 
 if [ "$CLEAN_DOCKER" = true ]; then
     echo "  ✓ Docker images removed"
@@ -341,11 +344,20 @@ if [ "$CLEAN_ETCD_DATA" = true ]; then
 fi
 
 echo ""
-echo "To redeploy GreenScale from scratch:"
-echo "  1. Start vmEngine: cd pkg/vmengine && ASPNETCORE_URLS=\"http://0.0.0.0:5209\" dotnet run"
-echo "  2. Provision cluster: ./setup/provision-k3s-cluster.sh"
-echo "  3. Build and load images: ./load-images-to-k3s.sh --build"
-echo "  4. Deploy everything: ./setup/deploy-greenscale-cluster.sh"
+if [ "$STOP_VMENGINE" = true ]; then
+    echo "To redeploy GreenScale from scratch:"
+    echo "  1. Start vmEngine: cd pkg/vmengine && ASPNETCORE_URLS=\"http://0.0.0.0:5209\" dotnet run"
+    echo "  2. Provision cluster: ./setup/provision-k3s-cluster.sh"
+    echo "  3. Build and load images: ./load-images-to-k3s.sh --build"
+    echo "  4. Deploy everything: ./setup/deploy-greenscale-cluster.sh"
+else
+    echo "To redeploy GreenScale from scratch:"
+    echo "  1. Provision cluster: ./setup/provision-k3s-cluster.sh"
+    echo "  2. Build and load images: ./load-images-to-k3s.sh --build"
+    echo "  3. Deploy everything: ./setup/deploy-greenscale-cluster.sh"
+    echo ""
+    echo "Note: vmEngine is still running and ready to use"
+fi
 echo ""
 echo "Or deploy manually:"
 if [ -n "$KUBECTL_CMD" ]; then
