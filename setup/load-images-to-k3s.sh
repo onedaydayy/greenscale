@@ -232,8 +232,37 @@ $DOCKER_BIN save greenscale/predictive-scaling-engine:dev -o predictive-scaling-
 echo "   ✅ Images saved successfully"
 echo ""
 
-# Array of node names
-nodes=("k3s-master" "k3s-agent1" "k3s-agent2")
+# Dynamically discover all k3s nodes (including customer VMs)
+echo "🔍 Discovering k3s cluster nodes..."
+if [[ "$IS_WSL" == "true" ]]; then
+    # In WSL, use multipass.exe
+    all_nodes=$($MULTIPASS_BIN list | grep "k3s-" | awk '{print $1}' || true)
+else
+    # Native Linux, use multipass
+    all_nodes=$($MULTIPASS_BIN list | grep "k3s-" | awk '{print $1}' || true)
+fi
+
+# Convert to array
+nodes=()
+if [ -n "$all_nodes" ]; then
+    while IFS= read -r node; do
+        nodes+=("$node")
+    done <<< "$all_nodes"
+fi
+
+# Verify we found nodes
+if [ ${#nodes[@]} -eq 0 ]; then
+    echo "❌ Error: No k3s nodes found!"
+    echo "   Please ensure k3s cluster is provisioned first:"
+    echo "   ./setup/provision-k3s-cluster.sh"
+    exit 1
+fi
+
+echo "   Found ${#nodes[@]} nodes:"
+for node in "${nodes[@]}"; do
+    echo "   - $node"
+done
+echo ""
 
 # Array of image tar files
 images=("decision-engine.tar" "consolidation-engine.tar" "sustainability-signals.tar" "power-management-service.tar" "power-monitor.tar" "controller.tar" "bms-data-feeder.tar" "predictive-scaling-engine.tar")

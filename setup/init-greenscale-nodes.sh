@@ -149,6 +149,14 @@ register_node() {
             power_max=150
             boot_time=50
             ;;
+        k3s-client-*)
+            # Customer VMs use Intel Core i5-9400 (TDP: 65W, Idle: 25W, Max: 60W)
+            cpu_model="Intel Core i5-9400"
+            cpu_tdp=65
+            power_idle=25
+            power_max=60
+            boot_time=40
+            ;;
         *)
             # Default fallback values
             cpu_model="Generic CPU"
@@ -246,6 +254,42 @@ register_node \
     "zone-c" \
     "US" \
     "hvac-zone-3"
+
+# Auto-detect and register customer VMs (k3s-client-N)
+# HVAC Zone: default (22°C, medium temperature - normal operation)
+echo ""
+echo "Detecting customer VMs (k3s-client-N)..."
+
+# Get list of nodes from k3s cluster
+if [ -n "$KUBECTL_CMD" ] && [ -f "$KUBECONFIG_PATH" ]; then
+    customer_nodes=$($KUBECTL_CMD --kubeconfig "$(get_kubeconfig_for_kubectl)" get nodes -o name 2>/dev/null | grep "k3s-client-" | sed 's|node/||' || true)
+
+    if [ -n "$customer_nodes" ]; then
+        echo "Found customer VMs in k3s cluster:"
+        echo "$customer_nodes" | while read -r node_name; do
+            echo "  - $node_name"
+        done
+        echo ""
+
+        # Register each customer node
+        echo "$customer_nodes" | while read -r node_name; do
+            # Customer VMs all have same specs: 2 CPUs, 2GB RAM
+            register_node \
+                "$node_name" \
+                "$node_name" \
+                2 \
+                2 \
+                "customer-zone" \
+                "US" \
+                "default"
+        done
+    else
+        echo "No customer VMs found (this is normal if using --customer-vms 0)"
+    fi
+else
+    echo "⚠ Unable to query k8s cluster for customer VMs"
+    echo "  Skipping automatic customer VM registration"
+fi
 
 echo ""
 echo "=================================================="

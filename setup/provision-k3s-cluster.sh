@@ -4,16 +4,19 @@
 # PURPOSE:
 #   Provisions heterogeneous Multipass VMs and installs k3s cluster
 #   - Creates 3 VMs: k3s-master (2CPU/2GB), k3s-agent1 (1CPU/1GB), k3s-agent2 (4CPU/4GB)
+#   - Optionally creates customer VMs: k3s-client-1, k3s-client-2, ..., k3s-client-N (default: 1)
 #   - Installs k3s server on master and joins agent nodes
 #   - Generates k3s-kubeconfig.yaml for cluster access
 #
 # DEPLOYMENT FLOW:
-#   Step 1/3: ./setup/provision-k3s-cluster.sh
+#   Step 1/3: ./setup/provision-k3s-cluster.sh [--customer-vms N]
 #   Step 2/3: ./setup/load-images-to-k3s.sh --build --no-cache
 #   Step 3/3: ./setup/deploy-greenscale-cluster.sh
 #
 # USAGE:
-#   ./setup/provision-k3s-cluster.sh
+#   ./setup/provision-k3s-cluster.sh                    # Core cluster + 1 customer VM (default)
+#   ./setup/provision-k3s-cluster.sh --customer-vms 2   # Core cluster + 2 customer VMs
+#   ./setup/provision-k3s-cluster.sh --customer-vms 0   # Core cluster only (no customer VMs)
 #
 # ENVIRONMENT:
 #   VMENGINE_HOST   - vmEngine gRPC address (default: localhost:5209)
@@ -24,13 +27,44 @@
 #
 # OUTPUT:
 #   - k3s-kubeconfig.yaml in project root
-#   - 3 Multipass VMs running k3s cluster
+#   - 3+ Multipass VMs running k3s cluster
 
 set -e
 
 VMENGINE_HOST="${VMENGINE_HOST:-localhost:5209}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CUSTOMER_VMS=1  # Default: 1 customer VM
+
+# Parse command line arguments
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --customer-vms)
+      CUSTOMER_VMS="$2"
+      shift 2
+      ;;
+    --help|-h)
+      echo "Usage: $0 [options]"
+      echo ""
+      echo "Options:"
+      echo "  --customer-vms N    Provision N customer VMs (k3s-client-1, k3s-client-2, ..., k3s-client-N)"
+      echo "                      Each VM: 2 CPUs, 2GB RAM, 20GB disk"
+      echo "                      Default: 1 customer VM"
+      echo "  --help, -h          Show this help message"
+      echo ""
+      echo "Examples:"
+      echo "  $0                    # Core cluster + 1 customer VM (default)"
+      echo "  $0 --customer-vms 2   # Core cluster + 2 customer VMs"
+      echo "  $0 --customer-vms 0   # Core cluster only (no customer VMs)"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1"
+      echo "Use --help for usage information"
+      exit 1
+      ;;
+  esac
+done
 
 # Detect multipass command (use .exe on Windows/WSL)
 if command -v multipass.exe &> /dev/null; then
@@ -210,6 +244,34 @@ $MULTIPASS_CMD exec k3s-agent2 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=
 echo "✓ k3s-agent2 joined"
 echo ""
 
+# Provision and join customer VMs if requested
+if [ "$CUSTOMER_VMS" -gt 0 ]; then
+    echo "=================================================="
+    echo "Step 4b: Provisioning and Joining Customer VMs"
+    echo "=================================================="
+    echo ""
+    echo "Provisioning $CUSTOMER_VMS customer VM(s)..."
+    echo ""
+
+    for i in $(seq 1 $CUSTOMER_VMS); do
+        VM_NAME="k3s-client-$i"
+
+        echo "[$i/$CUSTOMER_VMS] Provisioning customer VM: $VM_NAME"
+        provision_vm "$VM_NAME" 2 "2G" "20G" "22.04"
+        sleep 5
+        wait_for_vm "$VM_NAME"
+        echo ""
+
+        echo "[$i/$CUSTOMER_VMS] Joining $VM_NAME to cluster..."
+        $MULTIPASS_CMD exec "$VM_NAME" -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"
+        echo "✓ $VM_NAME joined to cluster"
+        echo ""
+    done
+
+    echo "✓ All $CUSTOMER_VMS customer VM(s) provisioned and joined"
+    echo ""
+fi
+
 echo "=================================================="
 echo "Step 5: Retrieving kubeconfig"
 echo "=================================================="
@@ -255,6 +317,14 @@ echo ""
 echo "=================================================="
 echo "K3s Cluster Provisioning Complete!"
 echo "=================================================="
+echo ""
+echo "Cluster Summary:"
+echo "  - Core nodes: k3s-master, k3s-agent1, k3s-agent2"
+if [ "$CUSTOMER_VMS" -gt 0 ]; then
+    echo "  - Customer VMs: $CUSTOMER_VMS (k3s-client-1 to k3s-client-$CUSTOMER_VMS)"
+else
+    echo "  - Customer VMs: None"
+fi
 echo ""
 echo "Next steps:"
 echo "=================================================="

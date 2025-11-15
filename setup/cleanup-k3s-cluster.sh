@@ -85,6 +85,7 @@ echo "=================================================="
 echo "Deleting k3s cluster VMs"
 echo "=================================================="
 
+# Core cluster VMs
 VMS=("k3s-master" "k3s-agent1" "k3s-agent2")
 
 for vm in "${VMS[@]}"; do
@@ -95,6 +96,41 @@ for vm in "${VMS[@]}"; do
     fi
     echo ""
 done
+
+# Detect and delete customer VMs (k3s-client-N)
+echo "=================================================="
+echo "Detecting and deleting customer VMs"
+echo "=================================================="
+
+# Get list of all VMs and filter for k3s-client-*
+if [ "$USE_MULTIPASS" == "true" ]; then
+    if [ -n "$MULTIPASS_CMD" ]; then
+        customer_vms=$($MULTIPASS_CMD list | grep "k3s-client-" | awk '{print $1}' || true)
+    else
+        customer_vms=""
+    fi
+else
+    # Get list from vmEngine
+    customer_vms=$(grpcurl -plaintext -d '{}' "$VMENGINE_HOST" vmmanager.VmManager/ListVms 2>/dev/null | jq -r '.vms[] | select(.name | startswith("k3s-client-")) | .name' || true)
+fi
+
+if [ -n "$customer_vms" ]; then
+    echo "Found customer VMs to delete:"
+    echo "$customer_vms"
+    echo ""
+
+    for vm in $customer_vms; do
+        if [ "$USE_MULTIPASS" == "true" ]; then
+            delete_vm_multipass "$vm"
+        else
+            delete_vm_grpc "$vm"
+        fi
+        echo ""
+    done
+else
+    echo "No customer VMs found (this is normal if none were provisioned)"
+    echo ""
+fi
 
 # Clean up kubeconfig
 if [ -f "k3s-kubeconfig.yaml" ]; then
