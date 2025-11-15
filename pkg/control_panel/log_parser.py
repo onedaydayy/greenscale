@@ -161,15 +161,36 @@ class LogParser:
             lines = logs.split("\n")
 
             for line in lines:
+                # Filter out noisy startup/initialization logs
+                if any(
+                    noise in line.lower()
+                    for noise in [
+                        "starting consolidation",
+                        "metrics server on",
+                        "initialized:",
+                        "listening on port",
+                        "running periodic",
+                        "started periodic",
+                        "using in-cluster",
+                        "k8s api:",
+                        "total nodes found",
+                        "found 0 total pods",
+                    ]
+                ):
+                    continue
+
                 # Look for consolidation-related keywords
                 if any(
                     keyword in line.lower()
                     for keyword in [
                         "migrat",
-                        "consolidat",
+                        "consolidation opportunity",
+                        "consolidation complete",
                         "evacuat",
-                        "power-off",
-                        "power-on",
+                        "powered off",
+                        "powered on",
+                        "high carbon",
+                        "aggressive consolidation",
                     ]
                 ):
                     event = self._parse_consolidation_line(line)
@@ -187,6 +208,8 @@ class LogParser:
     def _parse_consolidation_line(self, line: str) -> Dict:
         """Parse a single consolidation log line.
 
+        Log format: "YYYY-MM-DD HH:MM:SS,mmm - root - INFO - message"
+
         Args:
             line: Log line string
 
@@ -194,36 +217,65 @@ class LogParser:
             Event dict or None if parsing fails
         """
         try:
-            # Extract timestamp
-            timestamp_match = re.search(r"\[([^\]]+)\]", line)
-            timestamp = timestamp_match.group(1) if timestamp_match else "unknown"
+            # Extract timestamp from Python logging format: "YYYY-MM-DD HH:MM:SS,mmm"
+            timestamp_match = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", line)
+            if timestamp_match:
+                # Convert to more readable format (remove microseconds)
+                timestamp = timestamp_match.group(1)
+            else:
+                timestamp = "unknown"
 
-            # Determine action type
+            # Extract clean message (after "INFO - " or "ERROR - ")
+            message_match = re.search(r"(?:INFO|ERROR|WARNING)\s*-\s*(.+)", line)
+            if not message_match:
+                return None
+
+            details = message_match.group(1).strip()
+
+            # Determine action type based on message content
             action = "consolidation event"
-            if "migrat" in line.lower():
-                action = "migration"
-            elif "evacuat" in line.lower():
+            if "consolidation complete" in details.lower():
+                action = "consolidation complete"
+            elif "consolidation opportunity" in details.lower():
+                action = "opportunity detected"
+            elif "migrating pods from" in details.lower():
+                action = "migration started"
+            elif "migration summary" in details.lower():
+                action = "migration summary"
+            elif "evacuat" in details.lower():
                 action = "evacuation"
-            elif "power-off" in line.lower():
-                action = "power-off"
-            elif "power-on" in line.lower():
-                action = "power-on"
-            elif "trigger" in line.lower():
-                action = "triggered"
+            elif "powered off" in details.lower():
+                action = "powered off"
+            elif "powered on" in details.lower():
+                action = "powered on"
+            elif "high carbon" in details.lower() or "aggressive consolidation" in details.lower():
+                action = "aggressive mode"
+            elif "cooldown" in details.lower():
+                action = "cooldown"
 
-            # Extract details
-            details = line.split("]")[-1].strip() if "]" in line else line
-
-            # Extract pod/node counts if present
+            # Extract pod/node counts
             pods_moved = None
-            pods_match = re.search(r"(\d+)\s+pods?", details, re.IGNORECASE)
-            if pods_match:
-                pods_moved = int(pods_match.group(1))
+
+            # Look for "N pods migrated" pattern (from "Consolidation complete" lines)
+            pods_migrated_match = re.search(r"(\d+)\s+pods?\s+migrated", details, re.IGNORECASE)
+            if pods_migrated_match:
+                pods_moved = int(pods_migrated_match.group(1))
+
+            # Look for "N migrated" pattern (from "Migration summary" lines)
+            elif "migration summary" in details.lower():
+                migrated_match = re.search(r"(\d+)\s+migrated", details)
+                if migrated_match:
+                    pods_moved = int(migrated_match.group(1))
 
             nodes_affected = None
-            nodes_match = re.search(r"(\d+)\s+nodes?", details, re.IGNORECASE)
+            # Look for "N/N nodes powered down" or "N nodes" pattern
+            nodes_match = re.search(r"(\d+)/\d+\s+nodes?\s+powered", details, re.IGNORECASE)
             if nodes_match:
                 nodes_affected = int(nodes_match.group(1))
+            else:
+                nodes_match = re.search(r"(\d+)\s+nodes?(?:\s+powered|\s+affected)", details, re.IGNORECASE)
+                if nodes_match:
+                    nodes_affected = int(nodes_match.group(1))
 
             return {
                 "timestamp": timestamp,
