@@ -42,6 +42,10 @@ def get_nodes_hosting_reserved_namespaces() -> set:
     currently running pods in any of the RESERVED_NAMESPACES. These nodes
     will be excluded from consolidation decisions to ensure system stability.
 
+    IMPORTANT: Customer nodes (labeled greenscale.io/node-type=customer) are
+    ALWAYS eligible for consolidation, even if they have system pods like
+    kube-proxy or node-exporter. Only core infrastructure nodes are protected.
+
     Returns:
         Set of node names hosting reserved namespace pods. Returns empty set
         if kubernetes library is unavailable or if an error occurs (fail-safe).
@@ -60,6 +64,15 @@ def get_nodes_hosting_reserved_namespaces() -> set:
         config.load_incluster_config()
         v1 = client.CoreV1Api()
 
+        # First, get all customer nodes (these should NEVER be excluded from consolidation)
+        customer_nodes = set()
+        try:
+            nodes = v1.list_node(label_selector="greenscale.io/node-type=customer")
+            customer_nodes = {node.metadata.name for node in nodes.items}
+            logging.info(f"Found {len(customer_nodes)} customer nodes (always eligible for consolidation): {sorted(customer_nodes)}")
+        except client.exceptions.ApiException as e:
+            logging.warning(f"Could not list customer nodes: {e}")
+
         reserved_nodes = set()
 
         # Query pods in each reserved namespace to find their host nodes
@@ -69,11 +82,17 @@ def get_nodes_hosting_reserved_namespaces() -> set:
                 for pod in pods.items:
                     # Only count Running/Pending pods with assigned nodes
                     if pod.spec.node_name and pod.status.phase in ('Running', 'Pending'):
-                        reserved_nodes.add(pod.spec.node_name)
-                        logging.debug(
-                            f"Node {pod.spec.node_name} hosts reserved pod "
-                            f"{namespace}/{pod.metadata.name} (phase: {pod.status.phase})"
-                        )
+                        # CRITICAL: Never exclude customer nodes, even if they have system pods
+                        if pod.spec.node_name not in customer_nodes:
+                            reserved_nodes.add(pod.spec.node_name)
+                            logging.debug(
+                                f"Node {pod.spec.node_name} hosts reserved pod "
+                                f"{namespace}/{pod.metadata.name} (phase: {pod.status.phase})"
+                            )
+                        else:
+                            logging.debug(
+                                f"Ignoring reserved pod {namespace}/{pod.metadata.name} on customer node {pod.spec.node_name}"
+                            )
             except client.exceptions.ApiException as e:
                 logging.warning(f"Could not list pods in namespace {namespace}: {e}")
                 # Continue checking other namespaces
@@ -85,7 +104,7 @@ def get_nodes_hosting_reserved_namespaces() -> set:
                 f"(will be excluded from consolidation): {sorted(reserved_nodes)}"
             )
         else:
-            logging.info("No nodes currently hosting reserved namespace pods")
+            logging.info("No nodes currently hosting reserved namespace pods (or all are customer nodes)")
 
         return reserved_nodes
 

@@ -15,6 +15,37 @@ from typing import Dict, List, Optional
 import requests
 from prometheus_client import Counter, Histogram, Gauge, start_http_server
 
+# Kubernetes API client for querying pod resource requests
+try:
+    from kubernetes import client, config
+    K8S_AVAILABLE = True
+except ImportError:
+    K8S_AVAILABLE = False
+    logging.error(
+        "kubernetes library not installed. Consolidation engine requires kubernetes library. "
+        "Install with: pip install kubernetes>=28.0.0"
+    )
+
+# Initialize Kubernetes API client (lazy initialization)
+_k8s_core_v1 = None
+
+def _get_k8s_client():
+    """Get or initialize Kubernetes CoreV1Api client."""
+    global _k8s_core_v1
+    if _k8s_core_v1 is None and K8S_AVAILABLE:
+        try:
+            config.load_incluster_config()
+            logging.info("Using in-cluster Kubernetes config for consolidation engine")
+        except config.ConfigException:
+            try:
+                config.load_kube_config()
+                logging.info("Using local kubeconfig for consolidation engine")
+            except config.ConfigException:
+                logging.warning("No Kubernetes config found - k8s queries will fail")
+                return None
+        _k8s_core_v1 = client.CoreV1Api()
+    return _k8s_core_v1
+
 
 # ============================================================================
 # METRIC DEFINITIONS
@@ -303,8 +334,117 @@ def query_prometheus_multi(promql: str, max_retries: int = 3) -> List[Dict]:
     return []
 
 
+def _get_node_capacity_from_k8s(node_id: str) -> Dict[str, float]:
+    """Query Kubernetes API for node capacity and current resource requests.
+
+    This is more reliable than Prometheus metrics because:
+    - Always available (doesn't depend on Prometheus scraping)
+    - Matches Kubernetes scheduler's view of resources
+    - No delay or missing data issues
+
+    Args:
+        node_id: Node identifier (k8s node name)
+
+    Returns:
+        Dict with 'cpu_capacity', 'memory_capacity', 'cpu_requested', 'memory_requested'
+    """
+    v1 = _get_k8s_client()
+    if not v1:
+        logging.warning(f"K8s client not available, cannot query {node_id} capacity")
+        return {
+            "cpu_capacity": 0.0,
+            "memory_capacity": 0.0,
+            "cpu_requested": 0.0,
+            "memory_requested": 0.0,
+        }
+
+    try:
+        # Get node capacity
+        node = v1.read_node(node_id)
+        allocatable = node.status.allocatable or {}
+
+        # Parse CPU capacity (in cores)
+        cpu_capacity_str = allocatable.get("cpu", "0")
+        if cpu_capacity_str.endswith("m"):
+            cpu_capacity = int(cpu_capacity_str[:-1]) / 1000.0
+        else:
+            cpu_capacity = float(cpu_capacity_str)
+
+        # Parse memory capacity (in bytes, convert to GB)
+        mem_capacity_str = allocatable.get("memory", "0")
+        if mem_capacity_str.endswith("Ki"):
+            mem_capacity = int(mem_capacity_str[:-2]) * 1024 / (1024 ** 3)
+        elif mem_capacity_str.endswith("Mi"):
+            mem_capacity = int(mem_capacity_str[:-2]) * 1024 * 1024 / (1024 ** 3)
+        elif mem_capacity_str.endswith("Gi"):
+            mem_capacity = int(mem_capacity_str[:-2])
+        else:
+            mem_capacity = int(mem_capacity_str) / (1024 ** 3)
+
+        # Query all pods on this node
+        field_selector = f"spec.nodeName={node_id}"
+        pods = v1.list_pod_for_all_namespaces(field_selector=field_selector)
+
+        total_cpu_millicores = 0
+        total_memory_bytes = 0
+
+        for pod in pods.items:
+            # Skip pods that aren't running
+            if pod.status.phase not in ["Running", "Pending"]:
+                continue
+
+            # Sum requests from all containers
+            if pod.spec.containers:
+                for container in pod.spec.containers:
+                    if container.resources and container.resources.requests:
+                        # Parse CPU request
+                        cpu_req = container.resources.requests.get("cpu", "0")
+                        if cpu_req.endswith("m"):
+                            total_cpu_millicores += int(cpu_req[:-1])
+                        else:
+                            total_cpu_millicores += int(float(cpu_req) * 1000)
+
+                        # Parse memory request
+                        mem_req = container.resources.requests.get("memory", "0")
+                        if mem_req.endswith("Ki"):
+                            total_memory_bytes += int(mem_req[:-2]) * 1024
+                        elif mem_req.endswith("Mi"):
+                            total_memory_bytes += int(mem_req[:-2]) * 1024 * 1024
+                        elif mem_req.endswith("Gi"):
+                            total_memory_bytes += int(mem_req[:-2]) * 1024 * 1024 * 1024
+                        else:
+                            total_memory_bytes += int(mem_req)
+
+        cpu_requested = total_cpu_millicores / 1000.0
+        memory_requested = total_memory_bytes / (1024 ** 3)
+
+        logging.info(
+            f"✓ K8S API: {node_id} capacity={cpu_capacity:.2f}CPU/{mem_capacity:.2f}GB, "
+            f"requested={cpu_requested:.2f}CPU/{memory_requested:.2f}GB"
+        )
+
+        return {
+            "cpu_capacity": cpu_capacity,
+            "memory_capacity": mem_capacity,
+            "cpu_requested": cpu_requested,
+            "memory_requested": memory_requested,
+        }
+
+    except Exception as e:
+        logging.warning(f"Failed to query k8s for {node_id} capacity: {e}")
+        return {
+            "cpu_capacity": 0.0,
+            "memory_capacity": 0.0,
+            "cpu_requested": 0.0,
+            "memory_requested": 0.0,
+        }
+
+
 def get_node_metrics() -> Dict[str, Dict[str, float]]:
-    """Get per-node CPU and memory utilization using GreenScale custom metrics.
+    """Get per-node CPU and memory utilization using Kubernetes API.
+
+    This queries the Kubernetes API directly for node capacity and pod resource requests,
+    which is more reliable than Prometheus metrics.
 
     Returns:
         Dictionary mapping node_id to {cpu: float, memory: float} metrics
@@ -312,37 +452,41 @@ def get_node_metrics() -> Dict[str, Dict[str, float]]:
     """
     node_metrics = {}
 
-    # Get node CPU utilization from GreenScale exporter (returns percentage)
-    cpu_query = 'greenscale_node_cpu_utilization_percent'
-    cpu_data = query_prometheus_multi(cpu_query)
-    logging.info(f"CPU query returned {len(cpu_data)} results")
+    v1 = _get_k8s_client()
+    if not v1:
+        logging.error("K8s client not available - cannot query node metrics")
+        return node_metrics
 
-    # Get node memory utilization from GreenScale exporter (returns percentage)
-    mem_query = 'greenscale_node_memory_utilization_percent'
-    mem_data = query_prometheus_multi(mem_query)
-    logging.info(f"Memory query returned {len(mem_data)} results")
+    try:
+        # List all nodes in the cluster
+        nodes = v1.list_node()
 
-    # Combine metrics by node (convert percentage to ratio 0-1)
-    for item in cpu_data:
-        node = item.get('metric', {}).get('node_id', '')
-        logging.debug(f"CPU metric item: {item}")
-        if node:
-            if node not in node_metrics:
-                node_metrics[node] = {}
-            # Convert percentage to ratio (0-100 -> 0-1)
-            cpu_val = float(item.get('value', [0, 0])[1]) / 100.0
-            node_metrics[node]['cpu'] = cpu_val
-            logging.info(f"Node {node}: CPU={cpu_val:.2f}")
+        for node in nodes.items:
+            node_id = node.metadata.name
 
-    for item in mem_data:
-        node = item.get('metric', {}).get('node_id', '')
-        if node:
-            if node not in node_metrics:
-                node_metrics[node] = {}
-            # Convert percentage to ratio (0-100 -> 0-1)
-            mem_val = float(item.get('value', [0, 0])[1]) / 100.0
-            node_metrics[node]['memory'] = mem_val
-            logging.info(f"Node {node}: Memory={mem_val:.2f}")
+            # Get capacity and requests from K8s API
+            data = _get_node_capacity_from_k8s(node_id)
 
-    logging.info(f"Total nodes found: {len(node_metrics)}")
+            # Calculate utilization ratios
+            cpu_util = 0.0
+            mem_util = 0.0
+
+            if data["cpu_capacity"] > 0:
+                cpu_util = data["cpu_requested"] / data["cpu_capacity"]
+
+            if data["memory_capacity"] > 0:
+                mem_util = data["memory_requested"] / data["memory_capacity"]
+
+            node_metrics[node_id] = {
+                "cpu": cpu_util,
+                "memory": mem_util,
+            }
+
+            logging.info(f"Node {node_id}: CPU={cpu_util:.2%}, Memory={mem_util:.2%}")
+
+        logging.info(f"Total nodes found via K8s API: {len(node_metrics)}")
+
+    except Exception as e:
+        logging.error(f"Failed to query nodes from K8s API: {e}")
+
     return node_metrics
