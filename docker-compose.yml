@@ -94,6 +94,31 @@ services:
     # Note: May need privileged mode or specific capabilities to access multipass
     # privileged: true
 
+  workload_simulator:
+    build:
+      context: ./pkg/workload_simulator
+    image: greenscale/workload-simulator:dev
+    container_name: workload_simulator
+    environment:
+      - PORT=8100
+    ports:
+      - "8100:8100"
+    networks:
+      - greenscale
+
+  control_panel:
+    build:
+      context: ./pkg/control_panel
+    image: greenscale/control-panel:dev
+    container_name: control_panel
+    environment:
+      - PORT=8200
+      - WORKLOAD_SIMULATOR_URL=http://workload_simulator:8100
+    ports:
+      - "8200:8200"
+    networks:
+      - greenscale
+
 networks:
   greenscale:
     driver: bridge

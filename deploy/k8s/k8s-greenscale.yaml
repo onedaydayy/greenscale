@@ -1,3 +1,6 @@
+# GreenScale Microservices Deployment
+# All services have node affinity to run only on core nodes (greenscale.io/node-type=core)
+# This prevents system pods from running on customer VMs
 ---
 apiVersion: v1
 kind: Namespace
@@ -12,57 +15,67 @@ metadata:
 spec:
   replicas: 2
   selector:
-    matchLabels: { app: decision-engine }
+    matchLabels:
+      app: decision-engine
   template:
     metadata:
-      labels: { app: decision-engine }
+      labels:
+        app: decision-engine
     spec:
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app: decision-engine
-                topologyKey: kubernetes.io/hostname
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: decision-engine
+              topologyKey: kubernetes.io/hostname
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
       containers:
-        - name: decision-engine
-          image: greenscale/decision-engine:dev
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 50051
-            - containerPort: 9000
-          env:
-            - name: SUSTAINABILITY_SIGNALS_ADDR
-              value: "sustainability-signals.greenscale.svc.cluster.local:50053"
-            - name: DEFAULT_LOCATION
-              value: "local"
-            - name: DEFAULT_ZONE
-              value: "z0"
-            - name: METRICS_PORT
-              value: "9000"
-          resources:
-            requests:
-              cpu: "200m"
-              memory: "256Mi"
-            limits:
-              cpu: "500m"
-              memory: "512Mi"
-          livenessProbe:
-            grpc:
-              port: 50051
-            initialDelaySeconds: 30
-            periodSeconds: 10
-            timeoutSeconds: 5
-            failureThreshold: 3
-          readinessProbe:
-            grpc:
-              port: 50051
-            initialDelaySeconds: 10
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 3
+      - name: decision-engine
+        image: greenscale/decision-engine:dev
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 50051
+        - containerPort: 9000
+        env:
+        - name: SUSTAINABILITY_SIGNALS_ADDR
+          value: sustainability-signals.greenscale.svc.cluster.local:50053
+        - name: DEFAULT_LOCATION
+          value: local
+        - name: DEFAULT_ZONE
+          value: z0
+        - name: METRICS_PORT
+          value: '9000'
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        livenessProbe:
+          grpc:
+            port: 50051
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          grpc:
+            port: 50051
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
 ---
 apiVersion: v1
 kind: Service
@@ -72,14 +85,15 @@ metadata:
   labels:
     app: decision-engine
 spec:
-  selector: { app: decision-engine }
+  selector:
+    app: decision-engine
   ports:
-    - name: grpc
-      port: 50051
-      targetPort: 50051
-    - name: metrics
-      port: 9000
-      targetPort: 9000
+  - name: grpc
+    port: 50051
+    targetPort: 50051
+  - name: metrics
+    port: 9000
+    targetPort: 9000
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -89,93 +103,98 @@ metadata:
 spec:
   replicas: 2
   selector:
-    matchLabels: { app: consolidation-engine }
+    matchLabels:
+      app: consolidation-engine
   template:
     metadata:
-      labels: { app: consolidation-engine }
+      labels:
+        app: consolidation-engine
     spec:
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app: consolidation-engine
-                topologyKey: kubernetes.io/hostname
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: consolidation-engine
+              topologyKey: kubernetes.io/hostname
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
       serviceAccountName: greenscale-controller
       containers:
-        - name: consolidation-engine
-          image: greenscale/consolidation-engine:dev
-          imagePullPolicy: IfNotPresent
-          env:
-            - name: PORT
-              value: "50052"
-            - name: SUSTAINABILITY_SIGNALS_ADDR
-              value: "sustainability-signals.greenscale.svc.cluster.local:50053"
-            - name: PREDICTIVE_ENGINE_ADDR
-              value: "predictive-scaling-engine.greenscale.svc.cluster.local:50054"
-            - name: DEFAULT_LOCATION
-              value: "local"
-            - name: DEFAULT_ZONE
-              value: "z0"
-            - name: METRICS_PORT
-              value: "9000"
-            # Consolidation thresholds (configurable)
-            - name: LOW_UTILIZATION_THRESHOLD
-              value: "0.3"
-            - name: HIGH_UTILIZATION_THRESHOLD
-              value: "0.8"
-            - name: HIGH_CARBON_THRESHOLD
-              value: "200"
-            - name: HIGH_TEMP_THRESHOLD
-              value: "28"
-            # Cost optimization
-            - name: ENERGY_COST_PER_KWH
-              value: "0.12"
-            - name: CARBON_CREDIT_PER_TON
-              value: "50"
-            - name: NODE_POWER_WATTS
-              value: "400"
-            # Multi-zone configuration
-            - name: ZONE_MAPPING
-              value: '{"z0": "us-west", "z1": "us-east", "z2": "eu-central"}'
-            - name: ZONE_TEMP_THRESHOLDS
-              value: '{"z0": 28, "z1": 30, "z2": 26}'
-            # Historical analysis
-            - name: HISTORY_RETENTION_DAYS
-              value: "30"
-            - name: HISTORY_FILE
-              value: "/tmp/consolidation_history.json"
-            # Integration endpoints
-            - name: POWER_MANAGEMENT_URL
-              value: "http://power-management-service.greenscale.svc.cluster.local:8000"
-            - name: PROMETHEUS_BASE_URL
-              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
-          ports:
-            - containerPort: 50052
-            - containerPort: 9000
-          resources:
-            requests:
-              cpu: "200m"
-              memory: "256Mi"
-            limits:
-              cpu: "500m"
-              memory: "512Mi"
-          livenessProbe:
-            grpc:
-              port: 50052
-            initialDelaySeconds: 30
-            periodSeconds: 10
-            timeoutSeconds: 5
-            failureThreshold: 3
-          readinessProbe:
-            grpc:
-              port: 50052
-            initialDelaySeconds: 10
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 3
+      - name: consolidation-engine
+        image: greenscale/consolidation-engine:dev
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: PORT
+          value: '50052'
+        - name: SUSTAINABILITY_SIGNALS_ADDR
+          value: sustainability-signals.greenscale.svc.cluster.local:50053
+        - name: PREDICTIVE_ENGINE_ADDR
+          value: predictive-scaling-engine.greenscale.svc.cluster.local:50054
+        - name: DEFAULT_LOCATION
+          value: local
+        - name: DEFAULT_ZONE
+          value: z0
+        - name: METRICS_PORT
+          value: '9000'
+        - name: LOW_UTILIZATION_THRESHOLD
+          value: '0.3'
+        - name: HIGH_UTILIZATION_THRESHOLD
+          value: '0.8'
+        - name: HIGH_CARBON_THRESHOLD
+          value: '200'
+        - name: HIGH_TEMP_THRESHOLD
+          value: '28'
+        - name: ENERGY_COST_PER_KWH
+          value: '0.12'
+        - name: CARBON_CREDIT_PER_TON
+          value: '50'
+        - name: NODE_POWER_WATTS
+          value: '400'
+        - name: ZONE_MAPPING
+          value: '{"z0": "us-west", "z1": "us-east", "z2": "eu-central"}'
+        - name: ZONE_TEMP_THRESHOLDS
+          value: '{"z0": 28, "z1": 30, "z2": 26}'
+        - name: HISTORY_RETENTION_DAYS
+          value: '30'
+        - name: HISTORY_FILE
+          value: /tmp/consolidation_history.json
+        - name: POWER_MANAGEMENT_URL
+          value: http://power-management-service.greenscale.svc.cluster.local:8000
+        - name: PROMETHEUS_BASE_URL
+          value: http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090
+        ports:
+        - containerPort: 50052
+        - containerPort: 9000
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        livenessProbe:
+          grpc:
+            port: 50052
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          grpc:
+            port: 50052
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
 ---
 apiVersion: v1
 kind: Service
@@ -185,14 +204,15 @@ metadata:
   labels:
     app: consolidation-engine
 spec:
-  selector: { app: consolidation-engine }
+  selector:
+    app: consolidation-engine
   ports:
-    - name: grpc
-      port: 50052
-      targetPort: 50052
-    - name: metrics
-      port: 9000
-      targetPort: 9000
+  - name: grpc
+    port: 50052
+    targetPort: 50052
+  - name: metrics
+    port: 9000
+    targetPort: 9000
 ---
 apiVersion: v1
 kind: Secret
@@ -201,8 +221,8 @@ metadata:
   namespace: greenscale
 type: Opaque
 stringData:
-  watttime-username: "random"
-  watttime-password: "dau6RHOG7skep!"
+  watttime-username: random
+  watttime-password: dau6RHOG7skep!
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -212,43 +232,54 @@ metadata:
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: sustainability-signals }
+    matchLabels:
+      app: sustainability-signals
   template:
     metadata:
-      labels: { app: sustainability-signals }
+      labels:
+        app: sustainability-signals
     spec:
       containers:
-        - name: sustainability-signals
-          image: greenscale/sustainability-signals:dev
-          imagePullPolicy: IfNotPresent
-          env:
-            - name: PORT
-              value: "50053"
-            - name: METRICS_PORT
-              value: "9000"
-            - name: ETCD_ENDPOINTS
-              value: "etcd.datastore.svc.cluster.local:2379"
-            - name: PROMETHEUS_BASE_URL
-              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
-            - name: ENERGY_UPDATE_INTERVAL
-              value: "30"
-            - name: WATTTIME_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: sustainability-signals-secrets
-                  key: watttime-username
-            - name: WATTTIME_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: sustainability-signals-secrets
-                  key: watttime-password
-            - name: CARBON_CACHE_TTL_SECONDS
-              value: "600"
-            - name: WATTTIME_REGION_CACHE_TTL
-              value: "86400"
-          ports:
-            - containerPort: 50053
-            - containerPort: 9000
+      - name: sustainability-signals
+        image: greenscale/sustainability-signals:dev
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: PORT
+          value: '50053'
+        - name: METRICS_PORT
+          value: '9000'
+        - name: ETCD_ENDPOINTS
+          value: etcd.datastore.svc.cluster.local:2379
+        - name: PROMETHEUS_BASE_URL
+          value: http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090
+        - name: ENERGY_UPDATE_INTERVAL
+          value: '30'
+        - name: WATTTIME_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: sustainability-signals-secrets
+              key: watttime-username
+        - name: WATTTIME_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: sustainability-signals-secrets
+              key: watttime-password
+        - name: CARBON_CACHE_TTL_SECONDS
+          value: '600'
+        - name: WATTTIME_REGION_CACHE_TTL
+          value: '86400'
+        ports:
+        - containerPort: 50053
+        - containerPort: 9000
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
 ---
 apiVersion: v1
 kind: Service
@@ -258,27 +289,16 @@ metadata:
   labels:
     app: sustainability-signals
 spec:
-  selector: { app: sustainability-signals }
+  selector:
+    app: sustainability-signals
   ports:
-    - name: grpc
-      port: 50053
-      targetPort: 50053
-    - name: metrics
-      port: 9000
-      targetPort: 9000
+  - name: grpc
+    port: 50053
+    targetPort: 50053
+  - name: metrics
+    port: 9000
+    targetPort: 9000
 ---
-# BMS Data Feeder - Standalone data producer service
-#
-# This service simulates a Building Management System (BMS) that generates
-# realistic HVAC zone thermal data. It acts as a data producer in the
-# sustainability signals pipeline:
-#
-#   BMS Data Feeder → etcd → Sustainability Signals → Decision/Consolidation Engines
-#   (this service)    (storage)   (consumer)          (clients)
-#
-# Source: pkg/bms_data_feeder/
-# Image built from: pkg/bms_data_feeder/Dockerfile
-# Documentation: pkg/bms_data_feeder/README.md
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -287,25 +307,36 @@ metadata:
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: bms-data-feeder }
+    matchLabels:
+      app: bms-data-feeder
   template:
     metadata:
-      labels: { app: bms-data-feeder }
+      labels:
+        app: bms-data-feeder
     spec:
       containers:
-        - name: bms-data-feeder
-          image: greenscale/bms-data-feeder:dev
-          imagePullPolicy: IfNotPresent
-          env:
-            - name: ETCD_ENDPOINTS
-              value: "etcd.datastore.svc.cluster.local:2379"
-            - name: UPDATE_INTERVAL_SECONDS
-              value: "30"
-            - name: METRICS_PORT
-              value: "9002"
-          ports:
-            - containerPort: 9002
-              name: metrics
+      - name: bms-data-feeder
+        image: greenscale/bms-data-feeder:dev
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: ETCD_ENDPOINTS
+          value: etcd.datastore.svc.cluster.local:2379
+        - name: UPDATE_INTERVAL_SECONDS
+          value: '30'
+        - name: METRICS_PORT
+          value: '9002'
+        ports:
+        - containerPort: 9002
+          name: metrics
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
 ---
 apiVersion: v1
 kind: Service
@@ -315,11 +346,12 @@ metadata:
   labels:
     app: bms-data-feeder
 spec:
-  selector: { app: bms-data-feeder }
+  selector:
+    app: bms-data-feeder
   ports:
-    - name: metrics
-      port: 9002
-      targetPort: 9002
+  - name: metrics
+    port: 9002
+    targetPort: 9002
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -329,31 +361,44 @@ metadata:
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: power-management-service }
+    matchLabels:
+      app: power-management-service
   template:
     metadata:
-      labels: { app: power-management-service }
+      labels:
+        app: power-management-service
     spec:
       containers:
-        - name: power-management-service
-          image: greenscale/power-management-service:dev
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 8000
-              name: http
-          env:
-            - name: PORT
-              value: "8000"
-            - name: ETCD_ENDPOINTS
-              value: "etcd.datastore.svc.cluster.local:2379"
-            - name: PROMETHEUS_BASE_URL
-              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
-            - name: SIMULATE_BOOT_TIME
-              value: "30"
-            - name: SIMULATE_SHUTDOWN_TIME
-              value: "10"
-            - name: PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION
-              value: "python"
+      - name: power-management-service
+        image: greenscale/power-management-service:dev
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8000
+          name: http
+        env:
+        - name: PORT
+          value: '8000'
+        - name: ETCD_ENDPOINTS
+          value: etcd.datastore.svc.cluster.local:2379
+        - name: PROMETHEUS_BASE_URL
+          value: http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090
+        - name: SIMULATE_BOOT_TIME
+          value: '30'
+        - name: SIMULATE_SHUTDOWN_TIME
+          value: '10'
+        - name: VMENGINE_ADDR
+          value: 10.136.144.1:5209
+        - name: PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION
+          value: python
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
 ---
 apiVersion: v1
 kind: Service
@@ -363,14 +408,15 @@ metadata:
   labels:
     app: power-management-service
 spec:
-  selector: { app: power-management-service }
+  selector:
+    app: power-management-service
   ports:
-    - name: http
-      port: 8000
-      targetPort: 8000
-    - name: metrics
-      port: 9000
-      targetPort: 8000
+  - name: http
+    port: 8000
+    targetPort: 8000
+  - name: metrics
+    port: 9000
+    targetPort: 8000
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -380,38 +426,49 @@ metadata:
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: power-monitor }
+    matchLabels:
+      app: power-monitor
   template:
     metadata:
-      labels: { app: power-monitor }
+      labels:
+        app: power-monitor
     spec:
       containers:
-        - name: power-monitor
-          image: greenscale/power-monitor:dev
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 9003
-              name: metrics
-          env:
-            - name: PROMETHEUS_BASE_URL
-              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
-            - name: ETCD_ENDPOINTS
-              value: "etcd.datastore.svc.cluster.local:2379"
-            - name: SUSTAINABILITY_SIGNALS_ADDR
-              value: "sustainability-signals.greenscale.svc.cluster.local:50053"
-            - name: METRICS_PORT
-              value: "9003"
-            - name: UPDATE_INTERVAL_SECONDS
-              value: "30"
-            - name: DEFAULT_CARBON_INTENSITY
-              value: "300.0"
-          resources:
-            requests:
-              cpu: "100m"
-              memory: "128Mi"
-            limits:
-              cpu: "200m"
-              memory: "256Mi"
+      - name: power-monitor
+        image: greenscale/power-monitor:dev
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 9003
+          name: metrics
+        env:
+        - name: PROMETHEUS_BASE_URL
+          value: http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090
+        - name: ETCD_ENDPOINTS
+          value: etcd.datastore.svc.cluster.local:2379
+        - name: SUSTAINABILITY_SIGNALS_ADDR
+          value: sustainability-signals.greenscale.svc.cluster.local:50053
+        - name: METRICS_PORT
+          value: '9003'
+        - name: UPDATE_INTERVAL_SECONDS
+          value: '30'
+        - name: DEFAULT_CARBON_INTENSITY
+          value: '300.0'
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
 ---
 apiVersion: v1
 kind: Service
@@ -421,11 +478,12 @@ metadata:
   labels:
     app: power-monitor
 spec:
-  selector: { app: power-monitor }
+  selector:
+    app: power-monitor
   ports:
-    - name: metrics
-      port: 9003
-      targetPort: 9003
+  - name: metrics
+    port: 9003
+    targetPort: 9003
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -435,21 +493,32 @@ metadata:
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: greenscale-controller }
+    matchLabels:
+      app: greenscale-controller
   template:
     metadata:
-      labels: { app: greenscale-controller }
+      labels:
+        app: greenscale-controller
     spec:
       serviceAccountName: greenscale-controller
       containers:
-        - name: controller
-          image: greenscale/controller:dev
-          imagePullPolicy: IfNotPresent
-          env:
-            - name: DECISION_ENGINE_ADDR
-              value: "decision-engine.greenscale.svc.cluster.local:50051"
-            - name: POWER_MANAGEMENT_URL
-              value: "http://power-management-service.greenscale.svc.cluster.local:8000"
+      - name: controller
+        image: greenscale/controller:dev
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: DECISION_ENGINE_ADDR
+          value: decision-engine.greenscale.svc.cluster.local:50051
+        - name: POWER_MANAGEMENT_URL
+          value: http://power-management-service.greenscale.svc.cluster.local:8000
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -462,24 +531,51 @@ kind: ClusterRole
 metadata:
   name: greenscale-controller
 rules:
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "watch", "patch", "update", "delete"]
-  - apiGroups: [""]
-    resources: ["pods/binding"]
-    verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["pods/eviction"]
-    verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["bindings"]
-    verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["nodes"]
-    verbs: ["get", "list", "patch", "update"]
-  - apiGroups: [""]
-    resources: ["events"]
-    verbs: ["create", "patch"]
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+  - patch
+  - update
+  - delete
+- apiGroups:
+  - ''
+  resources:
+  - pods/binding
+  verbs:
+  - create
+- apiGroups:
+  - ''
+  resources:
+  - pods/eviction
+  verbs:
+  - create
+- apiGroups:
+  - ''
+  resources:
+  - bindings
+  verbs:
+  - create
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+- apiGroups:
+  - ''
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -490,11 +586,9 @@ roleRef:
   kind: ClusterRole
   name: greenscale-controller
 subjects:
-  - kind: ServiceAccount
-    name: greenscale-controller
-    namespace: greenscale
-# Note: vmEngine runs on the host machine (not in cluster) to access Multipass
-# Services should connect to vmEngine at host IP:5209
+- kind: ServiceAccount
+  name: greenscale-controller
+  namespace: greenscale
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -512,89 +606,88 @@ spec:
         app: predictive-scaling-engine
     spec:
       affinity:
-        # Use podAffinity to keep both replicas on the same node
-        # This is required because local-path PVC only supports ReadWriteOnce (single node access)
         podAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app: predictive-scaling-engine
-                topologyKey: kubernetes.io/hostname
-      # Init container to ensure model exists in PVC before main container starts
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: predictive-scaling-engine
+              topologyKey: kubernetes.io/hostname
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
       initContainers:
-        - name: model-init
-          image: greenscale/predictive-scaling-engine:dev
-          imagePullPolicy: IfNotPresent
-          command:
-            - /bin/sh
-            - -c
-            - |
-              if [ ! -f /models/model.pkl ]; then
-                echo "⚠️  Model not found in PVC, generating initial model..."
-                python train_mock.py
-                mv model.pkl /models/model.pkl
-                echo "✅ Initial model created at /models/model.pkl"
-              else
-                echo "✅ Model already exists in PVC at /models/model.pkl"
-              fi
-          volumeMounts:
-            - name: model-storage
-              mountPath: /models
-          resources:
-            requests:
-              cpu: "500m"
-              memory: "512Mi"
-            limits:
-              cpu: "1000m"
-              memory: "1Gi"
-      containers:
-        - name: predictive-scaling-engine
-          image: greenscale/predictive-scaling-engine:dev
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 50054
-            - containerPort: 9000
-          env:
-            - name: PROMETHEUS_BASE_URL
-              value: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
-            - name: GRPC_PORT
-              value: "50054"
-            - name: METRICS_PORT
-              value: "9000"
-            # Point to PVC model path
-            - name: MODEL_PATH
-              value: "/models/model.pkl"
-          volumeMounts:
-            - name: model-storage
-              mountPath: /models
-          resources:
-            requests:
-              cpu: "300m"
-              memory: "512Mi"
-            limits:
-              cpu: "1000m"
-              memory: "1Gi"
-          livenessProbe:
-            grpc:
-              port: 50054
-            initialDelaySeconds: 30
-            periodSeconds: 10
-            timeoutSeconds: 5
-            failureThreshold: 3
-          readinessProbe:
-            grpc:
-              port: 50054
-            initialDelaySeconds: 10
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 3
-      # PVC volume for persistent model storage
-      volumes:
+      - name: model-init
+        image: greenscale/predictive-scaling-engine:dev
+        imagePullPolicy: IfNotPresent
+        command:
+        - /bin/sh
+        - -c
+        - "if [ ! -f /models/model.pkl ]; then\n  echo \"\u26A0\uFE0F  Model not found\
+          \ in PVC, generating initial model...\"\n  python train_mock.py\n  mv model.pkl\
+          \ /models/model.pkl\n  echo \"\u2705 Initial model created at /models/model.pkl\"\
+          \nelse\n  echo \"\u2705 Model already exists in PVC at /models/model.pkl\"\
+          \nfi\n"
+        volumeMounts:
         - name: model-storage
-          persistentVolumeClaim:
-            claimName: predictive-model-storage
+          mountPath: /models
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
+      containers:
+      - name: predictive-scaling-engine
+        image: greenscale/predictive-scaling-engine:dev
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 50054
+        - containerPort: 9000
+        env:
+        - name: PROMETHEUS_BASE_URL
+          value: http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090
+        - name: GRPC_PORT
+          value: '50054'
+        - name: METRICS_PORT
+          value: '9000'
+        - name: MODEL_PATH
+          value: /models/model.pkl
+        volumeMounts:
+        - name: model-storage
+          mountPath: /models
+        resources:
+          requests:
+            cpu: 300m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
+        livenessProbe:
+          grpc:
+            port: 50054
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          grpc:
+            port: 50054
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+      volumes:
+      - name: model-storage
+        persistentVolumeClaim:
+          claimName: predictive-model-storage
 ---
 apiVersion: v1
 kind: Service
@@ -607,9 +700,114 @@ spec:
   selector:
     app: predictive-scaling-engine
   ports:
-    - name: grpc
-      port: 50054
-      targetPort: 50054
-    - name: metrics
-      port: 9000
-      targetPort: 9000
+  - name: grpc
+    port: 50054
+    targetPort: 50054
+  - name: metrics
+    port: 9000
+    targetPort: 9000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workload-simulator
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: workload-simulator
+  template:
+    metadata:
+      labels:
+        app: workload-simulator
+    spec:
+      serviceAccountName: workload-simulator
+      containers:
+      - name: workload-simulator
+        image: greenscale/workload-simulator:dev
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8100
+          name: http
+        - containerPort: 9000
+          name: metrics
+        env:
+        - name: PORT
+          value: '8100'
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: greenscale.io/node-type
+                operator: In
+                values:
+                - core
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workload-simulator
+  namespace: default
+  labels:
+    app: workload-simulator
+spec:
+  selector:
+    app: workload-simulator
+  ports:
+  - name: http
+    port: 8100
+    targetPort: 8100
+  - name: metrics
+    port: 9000
+    targetPort: 9000
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: workload-simulator
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: workload-simulator
+rules:
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - delete
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: workload-simulator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: workload-simulator
+subjects:
+- kind: ServiceAccount
+  name: workload-simulator
+  namespace: default
