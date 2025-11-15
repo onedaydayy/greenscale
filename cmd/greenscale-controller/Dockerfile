@@ -12,9 +12,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# Copy and compile proto files (decision_engine.proto for decision engine client)
-COPY *.proto .
-RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. decision_engine.proto
+# Copy and compile proto files (decision_engine.proto and consolidation_engine.proto)
+COPY *.proto ./
+RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. decision_engine.proto && \
+    python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. consolidation_engine.proto
 
 # =========================
 # Stage 2: Runtime

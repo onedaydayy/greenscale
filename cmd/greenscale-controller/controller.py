@@ -14,6 +14,7 @@ import grpc
 import kopf
 import requests
 from kubernetes import client, config
+from prometheus_client import Counter, Gauge, start_http_server
 
 
 # ============================================================================
@@ -24,6 +25,15 @@ from kubernetes import client, config
 import decision_engine_pb2 as de_pb2
 import decision_engine_pb2_grpc as de_pb2_grpc
 
+# Import consolidation engine proto (optional dependency)
+try:
+    import consolidation_engine_pb2 as ce_pb2
+    import consolidation_engine_pb2_grpc as ce_pb2_grpc
+    _CONSOLIDATION_PROTO_AVAILABLE = True
+except ImportError:
+    _CONSOLIDATION_PROTO_AVAILABLE = False
+    logging.warning("Consolidation engine proto not available, consolidation notifications disabled")
+
 
 # ============================================================================
 # Configuration
@@ -32,6 +42,11 @@ import decision_engine_pb2_grpc as de_pb2_grpc
 DECISION_ENGINE_ADDR = os.getenv(
     "DECISION_ENGINE_ADDR",
     "decision-engine.greenscale.svc.cluster.local:50051"
+)
+
+CONSOLIDATION_ENGINE_ADDR = os.getenv(
+    "CONSOLIDATION_ENGINE_ADDR",
+    "consolidation-engine.greenscale.svc.cluster.local:50052"
 )
 
 POWER_MANAGEMENT_URL = os.getenv(
@@ -44,7 +59,19 @@ SKIP_NAMESPACES = {'kube-system', 'kube-public', 'kube-node-lease', 'greenscale'
 
 # Global gRPC channel and stub
 _decision_stub = None
+_consolidation_stub = None
 _k8s_api = None
+
+# Prometheus metrics
+CONSOLIDATION_NOTIFICATIONS = Counter(
+    "controller_consolidation_notifications_total",
+    "Placement notifications sent to consolidation engine",
+    ["status"]
+)
+CONSOLIDATION_INTEGRATION_HEALTH = Gauge(
+    "controller_consolidation_integration_health",
+    "Consolidation engine integration health (1=healthy, 0=unhealthy)"
+)
 
 
 # ============================================================================
@@ -77,6 +104,18 @@ def _get_k8s_api():
     return _k8s_api
 
 
+def _get_consolidation_stub():
+    """Get or create consolidation_engine gRPC stub (optional integration)."""
+    global _consolidation_stub
+    if not _CONSOLIDATION_PROTO_AVAILABLE:
+        return None
+    if _consolidation_stub is None:
+        channel = grpc.insecure_channel(CONSOLIDATION_ENGINE_ADDR)
+        _consolidation_stub = ce_pb2_grpc.ConsolidationEngineStub(channel)
+        logging.info(f"Connected to consolidation_engine at {CONSOLIDATION_ENGINE_ADDR}")
+    return _consolidation_stub
+
+
 # ============================================================================
 # Kopf Handlers
 # ============================================================================
@@ -88,6 +127,11 @@ def configure(settings: kopf.OperatorSettings, **_):
     logging.info("GreenScale Controller starting...")
     logging.info(f"Decision Engine: {DECISION_ENGINE_ADDR}")
     logging.info(f"Skip Namespaces: {SKIP_NAMESPACES}")
+
+    # Start Prometheus metrics server
+    metrics_port = int(os.getenv("METRICS_PORT", "9000"))
+    start_http_server(metrics_port)
+    logging.info(f"Metrics server started on port {metrics_port}")
 
     # Initialize clients
     _get_decision_stub()
@@ -157,18 +201,41 @@ def pod_created(spec, name, namespace, logger, **kwargs):
 
         response = stub.GetOptimalNode(request, timeout=10)
 
+        # Check if we got a node recommendation
         if not response.node_name:
             logger.warning(f"  ✗ Decision engine returned no node for {namespace}/{name}")
+            logger.warning(f"    Reason: {response.reason}")
             return
 
-        logger.info(f"  ✓ Decision engine selected: {response.node_name}")
+        selected_node = response.node_name
+        logger.info(f"  → Decision engine selected: {selected_node}")
         logger.info(f"    Reason: {response.reason}")
 
-        # Check if node needs to be powered on, and power it on if needed
-        _ensure_node_powered_on(response.node_name, logger)
+        # Check if node needs to be powered on
+        node_info = _get_node_info_from_pms(selected_node)
+
+        if node_info and node_info.get('state', {}).get('power_state') == 'stopped':
+            logger.info(f"  ⚡ Node {selected_node} is STOPPED - powering on via PMS...")
+            success = _power_on_and_wait(selected_node, logger)
+            if not success:
+                logger.error(f"  ✗ Failed to power on {selected_node}")
+                logger.error(f"    Pod will remain Pending and Kubernetes will retry")
+                return
+            logger.info(f"  ✓ Node {selected_node} powered on and ready")
+        else:
+            logger.info(f"  ✓ Node {selected_node} is already running")
 
         # Bind pod to the selected node
-        _bind_pod_to_node(namespace, name, response.node_name, logger)
+        logger.info(f"  → Binding pod to {selected_node}...")
+        success = _bind_pod_to_node(namespace, name, selected_node, logger)
+
+        if success:
+            logger.info(f"  ✓ Successfully scheduled {namespace}/{name} to {selected_node}")
+
+            # Notify consolidation engine of successful placement (optional)
+            _notify_consolidation_engine(selected_node, name, namespace, logger)
+        else:
+            logger.error(f"  ✗ Binding failed - pod will remain Pending")
 
     except grpc.RpcError as e:
         logger.error(f"  ✗ gRPC error calling decision_engine: {e.code()} - {e.details()}")
@@ -176,57 +243,132 @@ def pod_created(spec, name, namespace, logger, **kwargs):
         logger.error(f"  ✗ Error scheduling pod: {e}")
 
 
-def _ensure_node_powered_on(node_name: str, logger):
-    """Check if node is powered on, and power it on if stopped.
+def _get_node_info_from_pms(node_name: str):
+    """Get node info from Power Management Service.
 
     Args:
-        node_name: Name of the node (matches node_id in power management service)
-        logger: Kopf logger instance
+        node_name: Name of the node
+
+    Returns:
+        Node info dict or None if request fails
     """
     try:
-        # Get node info from power management service
         response = requests.get(
             f"{POWER_MANAGEMENT_URL}/nodes/{node_name}",
             timeout=5
         )
+        if response.status_code == 200:
+            return response.json()
+    except Exception:
+        pass
+    return None
 
-        if response.status_code == 404:
-            logger.warning(f"  ⚠ Node {node_name} not registered in power management service")
-            return
+
+def _power_on_and_wait(node_name: str, logger, timeout: int = 90):
+    """Power on a node via PMS and wait for it to be Ready in Kubernetes.
+
+    Args:
+        node_name: Name of the node to power on
+        logger: Kopf logger instance
+        timeout: Maximum time to wait for node to be Ready (seconds)
+
+    Returns:
+        True if node powered on and became Ready, False otherwise
+    """
+    import time
+
+    try:
+        # Step 1: Power on the node via PMS
+        response = requests.post(
+            f"{POWER_MANAGEMENT_URL}/nodes/{node_name}/power-on",
+            timeout=10
+        )
 
         if response.status_code != 200:
-            logger.error(f"  ✗ Failed to get node info: {response.status_code}")
+            logger.error(f"    PMS power-on request failed: {response.status_code}")
+            return False
+
+        logger.info(f"    PMS accepted power-on request for {node_name}")
+
+        # Step 2: Wait for node to appear and become Ready in Kubernetes
+        k8s_api = _get_k8s_api()
+        start_time = time.time()
+
+        while time.time() - start_time < timeout:
+            try:
+                node = k8s_api.read_node(node_name)
+
+                # Check if node is Ready
+                for condition in node.status.conditions or []:
+                    if condition.type == "Ready" and condition.status == "True":
+                        elapsed = int(time.time() - start_time)
+                        logger.info(f"    Node {node_name} is Ready (took {elapsed}s)")
+                        return True
+
+            except client.exceptions.ApiException as e:
+                # Node might not be visible yet
+                if e.status != 404:
+                    logger.warning(f"    Kubernetes API error checking node status: {e.status}")
+
+            time.sleep(5)
+
+        # Timeout waiting for Ready
+        elapsed = int(time.time() - start_time)
+        logger.warning(f"    Timeout waiting for {node_name} to be Ready (waited {elapsed}s)")
+        return False
+
+    except requests.exceptions.RequestException as e:
+        logger.error(f"    Failed to communicate with PMS: {e}")
+        return False
+    except Exception as e:
+        logger.error(f"    Unexpected error powering on node: {e}")
+        return False
+
+
+def _notify_consolidation_engine(node_name: str, pod_name: str, namespace: str, logger):
+    """Notify consolidation engine of new pod placement (optional integration).
+
+    This helps prevent the consolidation engine from immediately consolidating
+    nodes that just received new pods.
+
+    Args:
+        node_name: Name of the node where pod was placed
+        pod_name: Name of the placed pod
+        namespace: Kubernetes namespace
+        logger: Kopf logger instance
+    """
+    try:
+        # Optional integration - skip if not enabled
+        integration_enabled = os.getenv("CONSOLIDATION_INTEGRATION_ENABLED", "false").lower() == "true"
+        if not integration_enabled:
             return
 
-        node_info = response.json()
-        power_state = node_info.get('state', {}).get('power_state', 'unknown')
+        # Get consolidation stub (cached)
+        stub = _get_consolidation_stub()
+        if stub is None:
+            logger.debug(f"  → Consolidation engine proto not available, skipping notification")
+            return
 
-        if power_state == 'stopped':
-            logger.info(f"  → Node {node_name} is stopped, powering on...")
+        # Send notification with short timeout (non-blocking)
+        stub.NotifyPlacement(
+            ce_pb2.PlacementNotification(
+                node_name=node_name,
+                pod_name=pod_name,
+                namespace=namespace
+            ),
+            timeout=2.0  # Short timeout - don't block placement
+        )
 
-            # Power on the node
-            power_response = requests.post(
-                f"{POWER_MANAGEMENT_URL}/nodes/{node_name}/power-on",
-                timeout=10
-            )
+        # Track successful notification
+        CONSOLIDATION_NOTIFICATIONS.labels(status="success").inc()
+        CONSOLIDATION_INTEGRATION_HEALTH.set(1)
+        logger.debug(f"  → Notified consolidation engine: {namespace}/{pod_name} on {node_name}")
 
-            if power_response.status_code == 200:
-                result = power_response.json()
-                logger.info(f"  ✓ Node {node_name} powered on: {result.get('message', 'success')}")
-            else:
-                logger.error(f"  ✗ Failed to power on node {node_name}: {power_response.status_code}")
-
-        elif power_state == 'running':
-            logger.info(f"  ✓ Node {node_name} is already running")
-        else:
-            logger.warning(f"  ⚠ Node {node_name} has unknown power state: {power_state}")
-
-    except requests.exceptions.Timeout:
-        logger.error(f"  ✗ Timeout connecting to power management service")
-    except requests.exceptions.RequestException as e:
-        logger.error(f"  ✗ Error communicating with power management service: {e}")
     except Exception as e:
-        logger.error(f"  ✗ Unexpected error ensuring node power: {e}")
+        # Log but don't fail - notification is optional
+        CONSOLIDATION_NOTIFICATIONS.labels(status="failed").inc()
+        CONSOLIDATION_INTEGRATION_HEALTH.set(0)
+        logger.debug(f"  → Failed to notify consolidation engine (non-critical): {e}")
 
 
 def _bind_pod_to_node(namespace: str, pod_name: str, node_name: str, logger):
