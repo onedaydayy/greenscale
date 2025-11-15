@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
 # Copy and compile proto files
-COPY *.proto .
+COPY *.proto ./
 RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. decision_engine.proto && \
     python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. signals.proto
 
@@ -40,7 +40,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
 # Copy compiled proto files from builder
-COPY --from=builder /app/*_pb2.py /app/*_pb2_grpc.py ./
+COPY --from=builder /app/*_pb2.py ./
+COPY --from=builder /app/*_pb2_grpc.py ./
 
 # Copy all application code
 COPY . .

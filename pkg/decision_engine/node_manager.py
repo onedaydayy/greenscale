@@ -1,5 +1,5 @@
 """
-Node data manager for fetching node information from etcd and Prometheus.
+Node data manager for fetching node information from etcd, Kubernetes, and Prometheus.
 
 Provides interface to retrieve node metadata, state, and current utilization.
 """
@@ -10,6 +10,7 @@ import logging
 from typing import List, Dict, Optional
 import etcd3
 import requests
+from kubernetes import client, config
 
 from decision_logic import NodeCandidate
 
@@ -18,7 +19,7 @@ class NodeManager:
     """Manages node data fetching from etcd and Prometheus."""
 
     def __init__(self):
-        """Initialize NodeManager with etcd and Prometheus connections."""
+        """Initialize NodeManager with etcd, Kubernetes, and Prometheus connections."""
         # etcd connection
         etcd_endpoints = os.getenv(
             "ETCD_ENDPOINTS",
@@ -27,13 +28,26 @@ class NodeManager:
         host, port = self._parse_etcd_endpoint(etcd_endpoints)
         self.etcd_client = etcd3.client(host=host, port=int(port))
 
-        # Prometheus connection
+        # Kubernetes connection (auto-detects in-cluster vs local kubeconfig)
+        try:
+            config.load_incluster_config()
+            logging.info("Using in-cluster Kubernetes config")
+        except config.ConfigException:
+            try:
+                config.load_kube_config()
+                logging.info("Using local kubeconfig")
+            except config.ConfigException:
+                logging.warning("No Kubernetes config found - k8s queries will fail")
+
+        self.k8s_core_v1 = client.CoreV1Api()
+
+        # Prometheus connection (optional - for actual utilization metrics)
         self.prometheus_base = os.getenv(
             "PROMETHEUS_BASE_URL",
             "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090",
         )
 
-        logging.info(f"NodeManager initialized: etcd={host}:{port}, prom={self.prometheus_base}")
+        logging.info(f"NodeManager initialized: etcd={host}:{port}, k8s=ready, prom={self.prometheus_base}")
 
     def _parse_etcd_endpoint(self, endpoints: str) -> tuple:
         """Parse etcd endpoint string to (host, port)."""
@@ -121,29 +135,101 @@ class NodeManager:
         Query Prometheus for current node resource utilization.
 
         Args:
-            node_id: Node identifier (matches instance label in Prometheus)
+            node_id: Node identifier (matches node_id label in greenscale metrics)
 
         Returns:
             Dict with 'cpu_utilization' and 'memory_utilization' (0-1 range)
         """
-        # Query CPU utilization: 1 - idle time
-        cpu_query = (
-            f'1 - avg by (instance) '
-            f'(rate(node_cpu_seconds_total{{mode="idle",instance=~".*{node_id}.*"}}[2m]))'
-        )
+        # Query CPU utilization from power-monitor greenscale metrics
+        cpu_query = f'greenscale_node_cpu_utilization_ratio{{node_id="{node_id}"}}'
         cpu_util = self._query_prometheus(cpu_query)
 
-        # Query memory utilization: 1 - (available / total)
-        mem_query = (
-            f'1 - (node_memory_MemAvailable_bytes{{instance=~".*{node_id}.*"}} / '
-            f'node_memory_MemTotal_bytes{{instance=~".*{node_id}.*"}})'
-        )
+        # Query memory utilization from power-monitor greenscale metrics (already a ratio 0-1)
+        mem_query = f'greenscale_node_memory_utilization_ratio{{node_id="{node_id}"}}'
         mem_util = self._query_prometheus(mem_query)
+
+        # CRITICAL: Log when metrics are missing or zero to detect mocked data
+        if cpu_util is None:
+            logging.warning(f"⚠️  METRICS MISSING: {node_id} CPU utilization returned None from Prometheus (power-monitor may not be running)")
+        elif cpu_util == 0.0:
+            logging.info(f"ℹ️  ZERO METRIC: {node_id} CPU utilization is exactly 0.0 (node idle or metric issue?)")
+
+        if mem_util is None:
+            logging.warning(f"⚠️  METRICS MISSING: {node_id} Memory utilization returned None from Prometheus (power-monitor may not be running)")
+        elif mem_util == 0.0:
+            logging.info(f"ℹ️  ZERO METRIC: {node_id} Memory utilization is exactly 0.0 (unlikely - possible metric issue?)")
 
         return {
             "cpu_utilization": cpu_util if cpu_util is not None else 0.0,
             "memory_utilization": mem_util if mem_util is not None else 0.0,
         }
+
+    def _get_node_requests_from_k8s(self, node_id: str) -> Dict[str, float]:
+        """
+        Query Kubernetes API for total pod resource requests on a node.
+
+        This is more reliable than Prometheus metrics because:
+        - Always available (doesn't depend on Prometheus scraping)
+        - Matches Kubernetes scheduler's view of resources
+        - No delay or missing data issues
+
+        Args:
+            node_id: Node identifier (k8s node name)
+
+        Returns:
+            Dict with 'cpu_cores_requested' and 'memory_gb_requested'
+        """
+        try:
+            # Query all pods on this node across all namespaces
+            field_selector = f"spec.nodeName={node_id}"
+            pods = self.k8s_core_v1.list_pod_for_all_namespaces(field_selector=field_selector)
+
+            total_cpu_millicores = 0
+            total_memory_bytes = 0
+
+            for pod in pods.items:
+                # Skip pods that aren't running (Failed, Succeeded, etc.)
+                if pod.status.phase not in ["Running", "Pending"]:
+                    continue
+
+                # Sum requests from all containers in the pod
+                if pod.spec.containers:
+                    for container in pod.spec.containers:
+                        if container.resources and container.resources.requests:
+                            # Parse CPU request (can be "100m", "1", "1.5", etc.)
+                            cpu_req = container.resources.requests.get("cpu", "0")
+                            if cpu_req.endswith("m"):
+                                total_cpu_millicores += int(cpu_req[:-1])
+                            else:
+                                total_cpu_millicores += int(float(cpu_req) * 1000)
+
+                            # Parse memory request (can be "128Mi", "1Gi", "134217728", etc.)
+                            mem_req = container.resources.requests.get("memory", "0")
+                            if mem_req.endswith("Ki"):
+                                total_memory_bytes += int(mem_req[:-2]) * 1024
+                            elif mem_req.endswith("Mi"):
+                                total_memory_bytes += int(mem_req[:-2]) * 1024 * 1024
+                            elif mem_req.endswith("Gi"):
+                                total_memory_bytes += int(mem_req[:-2]) * 1024 * 1024 * 1024
+                            else:
+                                total_memory_bytes += int(mem_req)
+
+            cpu_cores_requested = total_cpu_millicores / 1000.0
+            memory_gb_requested = total_memory_bytes / (1024 ** 3)
+
+            logging.info(f"✓ K8S API: {node_id} has {cpu_cores_requested:.2f} CPU cores and {memory_gb_requested:.2f} GB requested")
+            return {
+                "cpu_cores_requested": cpu_cores_requested,
+                "memory_gb_requested": memory_gb_requested,
+            }
+
+        except Exception as e:
+            logging.warning(f"Failed to query k8s for {node_id} requests: {e}")
+            # Fallback to assuming no requests
+            return {
+                "cpu_cores_requested": 0.0,
+                "memory_gb_requested": 0.0,
+            }
 
     def list_all_nodes(self) -> List[str]:
         """
@@ -189,9 +275,9 @@ class NodeManager:
 
         # Extract hardware specs
         hardware = metadata.get("hardware", {})
-        cpu_cores = hardware.get("cpu_cores", 0)
-        memory_gb = hardware.get("memory_gb", 0)
-        power_draw = hardware.get("power_draw_watts", 0)
+        cpu_cores = hardware.get("cpu_cores") or 0
+        memory_gb = hardware.get("memory_gb") or 0
+        power_draw = hardware.get("power_draw_idle_watts") or 0
         zone = metadata.get("zone", "unknown")
         power_state = state.get("power_state", "stopped")
 
@@ -199,12 +285,12 @@ class NodeManager:
         location = metadata.get("location", "US")  # Country code for carbon intensity
         hvac_zone = metadata.get("hvac_zone", "default")  # HVAC zone for thermal data
 
-        # Calculate available resources
+        # Calculate available resources using Kubernetes API (more reliable than Prometheus)
         if power_state == "running":
-            # Query Prometheus for current utilization
-            utilization = self._get_node_utilization(node_id)
-            cpu_used = cpu_cores * utilization["cpu_utilization"]
-            mem_used = memory_gb * utilization["memory_utilization"]
+            # Query k8s API for actual pod requests on this node
+            requests = self._get_node_requests_from_k8s(node_id)
+            cpu_used = requests["cpu_cores_requested"]
+            mem_used = requests["memory_gb_requested"]
         else:
             # Powered-off nodes have full capacity available
             cpu_used = 0.0
@@ -212,6 +298,12 @@ class NodeManager:
 
         available_cpu = cpu_cores - cpu_used
         available_memory = memory_gb - mem_used
+
+        # Still query Prometheus for actual utilization (optional - for cost function)
+        # This is less critical than available resources, so failures don't block scheduling
+        if power_state == "running":
+            utilization = self._get_node_utilization(node_id)
+            # Log utilization for debugging, but don't use it for available resource calculation
 
         return NodeCandidate(
             node_id=node_id,
