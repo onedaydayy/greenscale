@@ -303,6 +303,32 @@ fi
 echo ""
 
 echo "=================================================="
+echo "Step 5b: Labeling Nodes"
+echo "=================================================="
+
+# Wait for nodes to be ready before labeling
+echo "Waiting for all nodes to be ready..."
+sleep 10
+
+# Label core nodes (system pods allowed)
+echo "Labeling core nodes (k3s-master, k3s-agent1, k3s-agent2)..."
+$KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-master greenscale.io/node-type=core --overwrite || true
+$KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-agent1 greenscale.io/node-type=core --overwrite || true
+$KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-agent2 greenscale.io/node-type=core --overwrite || true
+
+# Label customer nodes (only customer workloads)
+if [ "$CUSTOMER_VMS" -gt 0 ]; then
+    echo "Labeling customer nodes (k3s-client-1 to k3s-client-$CUSTOMER_VMS)..."
+    for i in $(seq 1 $CUSTOMER_VMS); do
+        NODE_NAME="k3s-client-$i"
+        $KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes "$NODE_NAME" greenscale.io/node-type=customer --overwrite || echo "  ⚠ Node $NODE_NAME not ready yet (will be labeled on first deploy)"
+    done
+fi
+
+echo "✓ Node labeling complete"
+echo ""
+
+echo "=================================================="
 echo "Step 6: Verifying cluster"
 echo "=================================================="
 
