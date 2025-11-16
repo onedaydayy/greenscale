@@ -219,26 +219,52 @@ async def trigger_consolidation():
             )
 
         # Connect to consolidation engine
-        # When running on host, assume port-forward or use cluster DNS
-        consolidation_addr = os.getenv(
-            "CONSOLIDATION_ENGINE_ADDR",
-            "localhost:50052"  # Default for port-forward
-        )
+        # Try to detect if we're in-cluster or on host
+        in_cluster = os.path.exists('/var/run/secrets/kubernetes.io/serviceaccount')
+
+        if in_cluster:
+            # Running inside k8s cluster - use service DNS
+            consolidation_addr = os.getenv(
+                "CONSOLIDATION_ENGINE_ADDR",
+                "consolidation-engine.greenscale.svc.cluster.local:50052"
+            )
+        else:
+            # Running on host - use localhost (requires port-forward)
+            consolidation_addr = os.getenv(
+                "CONSOLIDATION_ENGINE_ADDR",
+                "localhost:50052"
+            )
+
+        logger.info(f"[Control Panel] Connecting to consolidation engine at {consolidation_addr}")
 
         channel = grpc.insecure_channel(consolidation_addr)
         stub = ce_pb2_grpc.ConsolidationEngineStub(channel)
 
-        # Trigger consolidation (dry_run=False to actually execute)
-        request = ce_pb2.ConsolidationRequest(dry_run=False)
-        response = stub.TriggerConsolidation(request, timeout=30)
+        try:
+            # Trigger consolidation (dry_run=False to actually execute)
+            request = ce_pb2.ConsolidationRequest(dry_run=False)
+            response = stub.TriggerConsolidation(request, timeout=30)
 
-        channel.close()
+            return {
+                "success": response.success,
+                "message": response.message,
+                "affected_nodes": list(response.affected_nodes) if response.affected_nodes else [],
+            }
 
-        return {
-            "success": response.success,
-            "message": response.message,
-            "affected_nodes": list(response.affected_nodes) if response.affected_nodes else [],
-        }
+        except grpc.RpcError as rpc_err:
+            if not in_cluster and "Connection refused" in str(rpc_err):
+                # Provide helpful error message for missing port-forward
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        f"Failed to connect to consolidation engine at {consolidation_addr}. "
+                        f"Port-forward required: kubectl --kubeconfig k3s-kubeconfig.yaml "
+                        f"-n greenscale port-forward svc/consolidation-engine 50052:50052"
+                    )
+                )
+            raise
+        finally:
+            channel.close()
 
     except grpc.RpcError as e:
         logger.error(f"[Control Panel] gRPC error triggering consolidation: {e}")

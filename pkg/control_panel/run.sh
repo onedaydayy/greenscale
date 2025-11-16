@@ -17,6 +17,7 @@
 # OUTPUT:
 #   - Control Panel at http://localhost:8200
 #   - Port-forward for workload-simulator at localhost:8100
+#   - Port-forward for consolidation-engine at localhost:50052
 #
 
 set -e
@@ -73,26 +74,48 @@ pip install -q -r requirements.txt
 echo -e "${GREEN}✓ Dependencies installed${NC}"
 echo ""
 
-# Start port-forward for workload-simulator in background
-echo -e "${YELLOW}Starting port-forward for workload-simulator...${NC}"
+# Start port-forwards in background
+echo -e "${YELLOW}Starting port-forwards...${NC}"
 
-# Kill any existing port-forwards on 8100
+# Kill any existing port-forwards
 pkill -f "port-forward.*workload-simulator" 2>/dev/null || true
+pkill -f "port-forward.*consolidation-engine" 2>/dev/null || true
 
-# Start new port-forward
+# Start port-forward for workload-simulator
 kubectl --kubeconfig "$KUBECONFIG" -n default port-forward svc/workload-simulator 8100:8100 &
-PF_PID=$!
+PF_WS_PID=$!
 
-# Store PID for cleanup
-echo $PF_PID > /tmp/control-panel-pf.pid
+# Start port-forward for consolidation-engine
+kubectl --kubeconfig "$KUBECONFIG" -n greenscale port-forward svc/consolidation-engine 50052:50052 &
+PF_CE_PID=$!
 
-# Give it time to establish
+# Store PIDs for cleanup
+echo $PF_WS_PID > /tmp/control-panel-pf-ws.pid
+echo $PF_CE_PID > /tmp/control-panel-pf-ce.pid
+
+# Give them time to establish
 sleep 2
 
-if ps -p $PF_PID > /dev/null; then
-    echo -e "${GREEN}✓ Port-forward established (PID: $PF_PID)${NC}"
+# Check both port-forwards
+WS_OK=false
+CE_OK=false
+
+if ps -p $PF_WS_PID > /dev/null; then
+    echo -e "${GREEN}✓ Workload Simulator port-forward established (PID: $PF_WS_PID)${NC}"
+    WS_OK=true
 else
-    echo -e "${RED}ERROR: Port-forward failed${NC}"
+    echo -e "${RED}✗ Workload Simulator port-forward failed${NC}"
+fi
+
+if ps -p $PF_CE_PID > /dev/null; then
+    echo -e "${GREEN}✓ Consolidation Engine port-forward established (PID: $PF_CE_PID)${NC}"
+    CE_OK=true
+else
+    echo -e "${RED}✗ Consolidation Engine port-forward failed${NC}"
+fi
+
+if ! $WS_OK || ! $CE_OK; then
+    echo -e "${RED}ERROR: One or more port-forwards failed${NC}"
     exit 1
 fi
 
@@ -101,8 +124,12 @@ echo -e "${BLUE}========================================${NC}"
 echo -e "${BLUE}Control Panel Starting...${NC}"
 echo -e "${BLUE}========================================${NC}"
 echo ""
-echo -e "Dashboard: ${GREEN}http://localhost:8200${NC}"
-echo -e "API Docs:  ${GREEN}http://localhost:8200/docs${NC}"
+echo -e "Dashboard:               ${GREEN}http://localhost:8200${NC}"
+echo -e "API Docs:                ${GREEN}http://localhost:8200/docs${NC}"
+echo ""
+echo -e "${YELLOW}Port-forwards active:${NC}"
+echo -e "  Workload Simulator:    localhost:8100"
+echo -e "  Consolidation Engine:  localhost:50052"
 echo ""
 echo -e "${YELLOW}Press Ctrl+C to stop${NC}"
 echo ""
@@ -111,12 +138,22 @@ echo ""
 cleanup() {
     echo ""
     echo -e "${YELLOW}Shutting down...${NC}"
-    if [ -f /tmp/control-panel-pf.pid ]; then
-        PF_PID=$(cat /tmp/control-panel-pf.pid)
-        kill $PF_PID 2>/dev/null || true
-        rm /tmp/control-panel-pf.pid
-        echo -e "${GREEN}✓ Port-forward stopped${NC}"
+
+    # Stop workload-simulator port-forward
+    if [ -f /tmp/control-panel-pf-ws.pid ]; then
+        PF_WS_PID=$(cat /tmp/control-panel-pf-ws.pid)
+        kill $PF_WS_PID 2>/dev/null || true
+        rm /tmp/control-panel-pf-ws.pid
     fi
+
+    # Stop consolidation-engine port-forward
+    if [ -f /tmp/control-panel-pf-ce.pid ]; then
+        PF_CE_PID=$(cat /tmp/control-panel-pf-ce.pid)
+        kill $PF_CE_PID 2>/dev/null || true
+        rm /tmp/control-panel-pf-ce.pid
+    fi
+
+    echo -e "${GREEN}✓ Port-forwards stopped${NC}"
     echo -e "${GREEN}✓ Control Panel stopped${NC}"
 }
 
