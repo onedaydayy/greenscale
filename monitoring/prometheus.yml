@@ -3,32 +3,50 @@ global:
   evaluation_interval: 10s
 
 scrape_configs:
-  # GreenScale Exporter
+  # Node / system metrics exporter (if deployed in the cluster)
   - job_name: 'greenscale-exporter'
     static_configs:
-      - targets: ['greenscale-exporter:9100']
+      - targets:
+          - 'greenscale-exporter.greenscale.svc.cluster.local:9100'
         labels:
           environment: 'production'
           cluster: 'k3s'
 
-  # Consolidation Engine metrics (if deployed)
+  # Consolidation Engine metrics
   - job_name: 'consolidation-engine'
     static_configs:
-      - targets: ['host.docker.internal:9000']  # Adjust based on your setup
-        labels:
-          service: 'consolidation-engine'
+      - targets:
+          - 'consolidation-engine.greenscale.svc.cluster.local:9000'
 
-  # Sustainability Signals metrics (if deployed)
+  # Decision Engine metrics
+  - job_name: 'decision-engine'
+    static_configs:
+      - targets:
+          - 'decision-engine.greenscale.svc.cluster.local:9000'
+
+  # Predictive Scaling Engine metrics
+  - job_name: 'predictive-scaling-engine'
+    static_configs:
+      - targets:
+          - 'predictive-scaling-engine.greenscale.svc.cluster.local:9000'
+
+  # Sustainability Signals metrics
   - job_name: 'sustainability-signals'
     static_configs:
-      - targets: ['host.docker.internal:9001']  # Adjust based on your setup
-        labels:
-          service: 'sustainability-signals'
+      - targets:
+          - 'sustainability-signals.greenscale.svc.cluster.local:9000'
+
+  # Power Management Service metrics
+  - job_name: 'power-management-service'
+    static_configs:
+      - targets:
+          - 'power-management-service.greenscale.svc.cluster.local:9000'
 
   # BMS Data Feeder metrics
   - job_name: 'bms-data-feeder'
     static_configs:
-      - targets: ['host.docker.internal:9002']  # For local development
+      - targets:
+          - 'bms-data-feeder.greenscale.svc.cluster.local:9002'
         labels:
           service: 'bms-data-feeder'
           component: 'hvac-simulator'

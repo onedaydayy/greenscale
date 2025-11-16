@@ -632,12 +632,49 @@ class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
                 context.abort(grpc.StatusCode.INTERNAL, str(e))
 
 
+def _simulation_thread():
+    """Periodically set mock cost metrics in simulation mode"""
+    import time
+    import random
+    
+    simulation_mode = os.getenv("SIMULATION_MODE", "false").lower() == "true"
+    if not simulation_mode:
+        return
+    
+    logger.info("🎭 SIMULATION MODE enabled for predictive scaling")
+    
+    while True:
+        try:
+            # Set mock cost values with random variation
+            COST_ENERGY.set(random.uniform(0.3, 0.5))
+            COST_THERMAL.set(random.uniform(0.2, 0.4))
+            COST_CARBON.set(random.uniform(0.1, 0.3))
+            COST_WAKEUP.set(random.uniform(0.0, 0.2))
+            COST_TOTAL.set(random.uniform(0.6, 1.0))
+            
+            # Set mock predictions
+            PREDICTION_CPU.set(random.uniform(0.3, 0.7))
+            PREDICTION_MEMORY.set(random.uniform(0.4, 0.8))
+            RECOMMENDED_NODES.set(random.randint(2, 4))
+            
+            logger.debug("Updated simulation metrics")
+            time.sleep(60)  # Update every minute
+        except Exception as e:
+            logger.error(f"Simulation thread error: {e}")
+            time.sleep(60)
+
+
 def serve():
     """Start the gRPC server"""
     # Start Prometheus metrics server
     metrics_port = int(os.getenv('METRICS_PORT', '9000'))
     start_http_server(metrics_port)
     logger.info(f"📊 Prometheus metrics server started on port {metrics_port}")
+    
+    # Start simulation thread if enabled
+    import threading
+    sim_thread = threading.Thread(target=_simulation_thread, daemon=True)
+    sim_thread.start()
 
     # Create gRPC server
     grpc_port = int(os.getenv('GRPC_PORT', '50054'))

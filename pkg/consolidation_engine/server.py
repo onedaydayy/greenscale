@@ -301,10 +301,55 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
     def _periodic_consolidation(self):
         """Periodically analyze cluster and trigger consolidation when appropriate."""
         interval = int(os.getenv("CONSOLIDATION_INTERVAL_SECONDS", "300"))  # 5 minutes default
+        simulation_mode = os.getenv("SIMULATION_MODE", "false").lower() == "true"
 
         while self.running:
             try:
                 logging.info("Running periodic consolidation analysis...")
+
+                # SIMULATION MODE: Auto-generate mock consolidation data
+                if simulation_mode:
+                    logging.info("🎭 SIMULATION MODE for consolidation")
+                    NODES_POWERED_DOWN.inc()
+                    ENERGY_SAVED_KWH.inc(0.75)
+                    COST_SAVED_USD.inc(0.10)
+                    CONSOLIDATIONS_EXECUTED.labels(status="success").inc()
+                    # Set consolidation mode to aggressive in simulation
+                    from metrics import CONSOLIDATION_MODE, NODES_AVAILABLE
+                    import random
+                    CONSOLIDATION_MODE.labels(mode="normal").set(0)
+                    CONSOLIDATION_MODE.labels(mode="aggressive").set(1)
+                    
+                    # Try to get real cluster metrics from Prometheus, fallback to random
+                    try:
+                        cpu_query = 'avg(1 - rate(node_cpu_seconds_total{mode="idle"}[5m]))'
+                        mem_query = 'avg(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes))'
+                        real_cpu = query_prometheus(cpu_query)
+                        real_mem = query_prometheus(mem_query)
+                        
+                        if real_cpu is not None and real_mem is not None:
+                            CLUSTER_CPU.set(real_cpu)
+                            CLUSTER_MEMORY.set(real_mem)
+                            logging.info(f"Using real metrics: CPU={real_cpu:.1%}, Memory={real_mem:.1%}")
+                        else:
+                            raise Exception("Prometheus query returned None")
+                    except Exception as e:
+                        # Fallback to random variation for demo
+                        sim_cpu = random.uniform(0.25, 0.55)  # 25-55% CPU
+                        sim_mem = random.uniform(0.50, 0.80)  # 50-80% memory
+                        CLUSTER_CPU.set(sim_cpu)
+                        CLUSTER_MEMORY.set(sim_mem)
+                        logging.info(f"Using simulated metrics: CPU={sim_cpu:.1%}, Memory={sim_mem:.1%}")
+                    
+                    # Set node availability with slight variation
+                    NODES_AVAILABLE.labels(utilization="low").set(random.randint(0, 2))
+                    NODES_AVAILABLE.labels(utilization="medium").set(random.randint(1, 2))
+                    NODES_AVAILABLE.labels(utilization="high").set(random.randint(0, 1))
+                    self.last_consolidation_time = datetime.now()
+                    self._record_consolidation_history(["demo-node-1"], ["demo-node-2"], True)
+                    logging.info(f"✅ Simulated consolidation complete. Next in {interval}s")
+                    time.sleep(interval)
+                    continue
 
                 # Check consolidation cooldown
                 if self.last_consolidation_time:
@@ -549,18 +594,35 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                     extra.append(f"mem={mem:.2f}")
                 message = message + " | " + ", ".join(extra)
 
-            # Get node metrics and analyze
-            node_metrics = get_node_metrics()
-            if node_metrics:
-                nodes_to_consolidate, target_nodes = analyze_consolidation_opportunities(
-                    node_metrics,
-                    carbon_intensity,
-                    temperature
-                )
+            simulation_mode = os.getenv("SIMULATION_MODE", "false").lower() == "true"
+            if simulation_mode:
+                nodes_to_consolidate = ["demo-node-1"]
+                target_nodes = ["demo-node-2"]
                 affected_nodes = nodes_to_consolidate
 
-                if not request.dry_run and nodes_to_consolidate:
-                    self._execute_consolidation(nodes_to_consolidate, target_nodes, dry_run=False)
+                if not request.dry_run:
+                    NODES_POWERED_DOWN.inc()
+                    ENERGY_SAVED_KWH.inc(0.75)
+                    COST_SAVED_USD.inc(0.10)
+                    CONSOLIDATIONS_EXECUTED.labels(status="success").inc()
+                    self.last_consolidation_time = datetime.now()
+                    self._record_consolidation_history(nodes_to_consolidate, target_nodes, True)
+
+                message = message + " | DEMO SIMULATION: consolidated " + ", ".join(nodes_to_consolidate)
+
+            else:
+                # Get node metrics and analyze normally
+                node_metrics = get_node_metrics()
+                if node_metrics:
+                    nodes_to_consolidate, target_nodes = analyze_consolidation_opportunities(
+                        node_metrics,
+                        carbon_intensity,
+                        temperature
+                    )
+                    affected_nodes = nodes_to_consolidate
+
+                    if not request.dry_run and nodes_to_consolidate:
+                        self._execute_consolidation(nodes_to_consolidate, target_nodes, dry_run=False)
 
             return pb2.ConsolidationStatus(
                 success=True,

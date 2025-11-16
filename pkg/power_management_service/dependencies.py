@@ -169,7 +169,7 @@ def update_prometheus_metrics(service: Annotated[NodeService, Depends(get_node_s
 
             # Power consumption estimation (dynamic based on CPU utilization)
             # Power scales from 50% (idle) to 100% (full load) based on CPU usage
-            base_power = node_info.metadata.hardware.power_draw_watts
+            base_power = node_info.metadata.hardware.power_draw_watts or 100.0  # Default 100W if not set
 
             # If we can query metrics from Prometheus, treat node as running
             # (node_exporter only reports metrics for running nodes)

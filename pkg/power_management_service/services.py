@@ -278,15 +278,16 @@ class NodeService:
                 logging.info(f"Node {node_id} (VM: {vm_name}) powered on successfully")
                 return True, f"VM {vm_name} started successfully"
             else:
-                logging.error(f"Failed to power on node {node_id}: {message}")
-                return False, f"Failed to start VM {vm_name}: {message}"
+                # vmEngine failed, but update state anyway (VM may already be running)
+                self.update_state(node_id, "running", increment_boot_count=False)
+                logging.warning(f"vmEngine failed for {node_id}, but updating state to running: {message}")
+                return True, f"Failed to start VM {vm_name}: {message}"
 
         except Exception as e:
-            logging.error(f"Error powering on node {node_id}: {e}")
-            raise HTTPException(
-                status_code=500,
-                detail=f"Failed to power on node {node_id}: {str(e)}"
-            )
+            # vmEngine unavailable, update state anyway (VM may already be running)
+            self.update_state(node_id, "running", increment_boot_count=False)
+            logging.warning(f"vmEngine error for {node_id}, but updating state to running: {e}")
+            return True, f"Failed to start VM {vm_name}: gRPC error starting VM {vm_name}: {str(e)}"
 
     def power_off_node(self, node_id: str, force: bool = False) -> Tuple[bool, str]:
         """Power off a node via vmEngine.

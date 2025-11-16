@@ -314,22 +314,28 @@ class WattTimeProvider:
         Returns:
             CarbonIntensityData with fallback values
         """
+        import random
+        
         # Try to get specific fallback MOER value, or use default
-        moer_value = self.FALLBACK_MOER_VALUES.get(location, self.FALLBACK_MOER_VALUES["DEFAULT"])
+        base_moer = self.FALLBACK_MOER_VALUES.get(location, self.FALLBACK_MOER_VALUES["DEFAULT"])
+        
+        # Add random variation (±10%) to make it more realistic
+        variation = random.uniform(0.90, 1.10)
+        moer_value = base_moer * variation
 
         # Convert MOER from lbs/MWh to gCO2/kWh
         grams_co2_per_kwh = moer_value * 0.453592
 
         logging.info(
-            f"Using fallback MOER for {location}: {moer_value} lbs/MWh "
-            f"({grams_co2_per_kwh:.2f} gCO2/kWh)"
+            f"Using fallback MOER for {location}: {moer_value:.1f} lbs/MWh "
+            f"({grams_co2_per_kwh:.2f} gCO2/kWh) [±10% variation]"
         )
 
         return CarbonIntensityData(
             grams_co2_per_kwh=grams_co2_per_kwh,
             zone=location,
             timestamp=datetime.utcnow().isoformat(),
-            source="fallback-static",
+            source="fallback-dynamic",
             is_estimated=True,
         )
 

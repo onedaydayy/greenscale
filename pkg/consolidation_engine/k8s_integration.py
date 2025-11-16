@@ -96,6 +96,51 @@ def get_nodes_hosting_reserved_namespaces() -> set:
         return set()
 
 
+def get_node_pod_breakdown(node_name: str) -> dict:
+    """Analyze pod distribution on a specific node.
+    
+    Returns:
+        dict with keys:
+            - total_pods: Total number of pods
+            - critical_pods: Number of pods in reserved namespaces
+            - user_pods: Number of user workload pods
+            - critical_ratio: Ratio of critical to total pods
+    """
+    if not K8S_AVAILABLE:
+        return None
+    
+    try:
+        config.load_incluster_config()
+        v1 = client.CoreV1Api()
+        
+        # Get all pods on this node
+        field_selector = f"spec.nodeName={node_name}"
+        all_pods = v1.list_pod_for_all_namespaces(field_selector=field_selector)
+        
+        total_pods = 0
+        critical_pods = 0
+        
+        for pod in all_pods.items:
+            if pod.status.phase in ('Running', 'Pending'):
+                total_pods += 1
+                if pod.metadata.namespace in RESERVED_NAMESPACES:
+                    critical_pods += 1
+        
+        user_pods = total_pods - critical_pods
+        critical_ratio = critical_pods / max(total_pods, 1)
+        
+        return {
+            'total_pods': total_pods,
+            'critical_pods': critical_pods,
+            'user_pods': user_pods,
+            'critical_ratio': critical_ratio
+        }
+        
+    except Exception as e:
+        logging.error(f"Failed to get pod breakdown for node {node_name}: {e}")
+        return None
+
+
 def wait_for_pods_termination(
     v1: client.CoreV1Api,
     pods_to_wait: List[Tuple[str, str]],

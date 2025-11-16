@@ -200,8 +200,24 @@ def analyze_consolidation_opportunities(
     low_util_nodes, medium_util_nodes, high_util_nodes = categorize_nodes(node_metrics)
 
     # Filter out nodes hosting reserved namespaces (GreenScale, monitoring, datastore)
-    # These nodes should NEVER be consolidated to protect critical infrastructure
-    reserved_nodes = get_nodes_hosting_reserved_namespaces()
+    # Check environment variable FIRST for demo mode override
+    if os.getenv('DISABLE_RESERVED_FILTER', 'false').lower() == 'true':
+        logging.warning("⚠️ DEMO MODE: Reserved namespace filter DISABLED via env var - ALL nodes eligible for consolidation")
+        reserved_nodes = set()
+    else:
+        # PRODUCTION: Smart filtering - only exclude nodes where >50% of pods are critical
+        from k8s_integration import get_node_pod_breakdown
+        reserved_nodes = set()
+        all_nodes_with_reserved = get_nodes_hosting_reserved_namespaces()
+        
+        for node in all_nodes_with_reserved:
+            pod_breakdown = get_node_pod_breakdown(node)
+            if pod_breakdown:
+                critical_ratio = pod_breakdown['critical_pods'] / max(pod_breakdown['total_pods'], 1)
+                # Only filter if >50% of pods are critical infrastructure
+                if critical_ratio > 0.5:
+                    reserved_nodes.add(node)
+                    logging.info(f"Node {node} filtered: {critical_ratio:.0%} critical pods")
 
     if reserved_nodes:
         # Remove reserved nodes from all utilization categories
