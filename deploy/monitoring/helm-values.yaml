@@ -1,0 +1,151 @@
+# Helm values for kube-prometheus-stack
+# PURPOSE: Ensure monitoring control plane pods run ONLY on core nodes
+#
+# CRITICAL: Customer nodes (k3s-client-*) must stay free of monitoring infrastructure
+# to enable safe consolidation and shutdown. Only node-exporter should run on all nodes.
+#
+# Components with nodeAffinity (run on core nodes only):
+#   - Prometheus (StatefulSet)
+#   - Grafana (Deployment)
+#   - Alertmanager (StatefulSet)
+#   - kube-prometheus-operator (Deployment)
+#   - kube-state-metrics (Deployment)
+#
+# Components WITHOUT nodeAffinity (run on all nodes):
+#   - prometheus-node-exporter (DaemonSet) - needed for metrics collection
+
+---
+# Prometheus Server (StatefulSet)
+prometheus:
+  prometheusSpec:
+    # Run Prometheus on core nodes only
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: greenscale.io/node-type
+              operator: In
+              values:
+              - core
+
+    # Resource limits to prevent Prometheus from consuming too much
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        cpu: 2000m
+        memory: 4Gi
+
+# Grafana (Deployment)
+grafana:
+  # Run Grafana on core nodes only
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: greenscale.io/node-type
+            operator: In
+            values:
+            - core
+
+  # Resource limits
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# Alertmanager (StatefulSet)
+alertmanager:
+  alertmanagerSpec:
+    # Run Alertmanager on core nodes only
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: greenscale.io/node-type
+              operator: In
+              values:
+              - core
+
+    # Resource limits
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+# Prometheus Operator (Deployment)
+prometheusOperator:
+  # Run operator on core nodes only
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: greenscale.io/node-type
+            operator: In
+            values:
+            - core
+
+  # Resource limits
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+# Kube State Metrics (Deployment)
+kube-state-metrics:
+  # Run on core nodes only
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: greenscale.io/node-type
+            operator: In
+            values:
+            - core
+
+  # Resource limits
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+# Node Exporter (DaemonSet)
+# NO nodeAffinity - should run on ALL nodes including customer nodes
+# This is correct behavior for metrics collection
+prometheus-node-exporter:
+  # No affinity rules - DaemonSet runs on all nodes
+  # Uses kubernetes.io/os=linux selector (default)
+
+  # Ensure it tolerates taints if we add them later
+  tolerations:
+  - operator: Exists
+    effect: NoSchedule
+  - operator: Exists
+    effect: NoExecute
+
+  # Resource limits (runs on every node so keep it lightweight)
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi

@@ -726,8 +726,11 @@ deploy_monitoring() {
     if $HELM_CMD list -n monitoring --kubeconfig "$KUBECONFIG_ARG" 2>/dev/null | grep -q "monitoring"; then
         echo -e "${YELLOW}⚠${NC} Monitoring stack already installed, skipping"
     else
+        # Use helm values file to ensure monitoring pods run on core nodes only
+        VALUES_FILE="$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/monitoring/helm-values.yaml")"
         $HELM_CMD install monitoring prometheus-community/kube-prometheus-stack \
-            -n monitoring --create-namespace --kubeconfig "$KUBECONFIG_ARG"
+            -n monitoring --create-namespace --kubeconfig "$KUBECONFIG_ARG" \
+            -f "$VALUES_FILE"
 
         echo "Waiting for Grafana to be ready..."
         wait_for_deployment "monitoring" "monitoring-grafana"
