@@ -279,9 +279,10 @@ def _power_on_and_wait(node_name: str, logger, timeout: int = 90):
 
     try:
         # Step 1: Power on the node via PMS
+        # Note: vmEngine timeout is 120s, so we need to wait longer than that
         response = requests.post(
             f"{POWER_MANAGEMENT_URL}/nodes/{node_name}/power-on",
-            timeout=10
+            timeout=150  # 120s vmEngine timeout + 30s buffer
         )
 
         if response.status_code != 200:
@@ -379,6 +380,9 @@ def _bind_pod_to_node(namespace: str, pod_name: str, node_name: str, logger):
         pod_name: Pod name
         node_name: Target node name
         logger: Kopf logger instance
+
+    Returns:
+        True if binding succeeded, False otherwise
     """
     try:
         k8s_api = _get_k8s_api()
@@ -401,17 +405,19 @@ def _bind_pod_to_node(namespace: str, pod_name: str, node_name: str, logger):
         # Create the binding
         k8s_api.create_namespaced_binding(
             namespace=namespace,
-            body=binding,
-            _preload_content=False
+            body=binding
         )
 
         logger.info(f"  ✓ Pod {namespace}/{pod_name} bound to node {node_name}")
+        return True
 
     except client.exceptions.ApiException as e:
         logger.error(f"  ✗ Failed to bind pod: {e.status} - {e.reason}")
         logger.error(f"    Response: {e.body}")
+        return False
     except Exception as e:
         logger.error(f"  ✗ Unexpected error binding pod: {e}")
+        return False
 
 
 @kopf.on.update('', 'v1', 'pods')
