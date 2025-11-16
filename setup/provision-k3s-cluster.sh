@@ -194,7 +194,7 @@ wait_for_vm "k3s-master"
 echo ""
 
 # Provision k3s agent nodes (heterogeneous for testing)
-provision_vm "k3s-agent1" 1 "1G" "20G" "22.04"
+provision_vm "k3s-agent1" 1 "2G" "20G" "22.04"
 sleep 5
 wait_for_vm "k3s-agent1"
 echo ""
