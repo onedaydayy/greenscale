@@ -1,0 +1,49 @@
+---
+# Customer Namespace
+# This namespace is dedicated to customer workloads that will be scheduled
+# by the GreenScale controller with energy-aware placement decisions
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: customer
+  labels:
+    name: customer
+    greenscale-scheduling: enabled
+---
+# ResourceQuota for customer namespace
+# Limits to prevent resource exhaustion
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: customer-quota
+  namespace: customer
+spec:
+  hard:
+    requests.cpu: "16"
+    requests.memory: 32Gi
+    limits.cpu: "32"
+    limits.memory: 64Gi
+    pods: "50"
+---
+# LimitRange for customer namespace
+# Default resource requests/limits for pods without explicit values
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: customer-limits
+  namespace: customer
+spec:
+  limits:
+    - max:
+        cpu: "4"
+        memory: 8Gi
+      min:
+        cpu: "100m"
+        memory: 128Mi
+      default:
+        cpu: "500m"
+        memory: 512Mi
+      defaultRequest:
+        cpu: "250m"
+        memory: 256Mi
+      type: Container

@@ -1,6 +1,16 @@
 #!/bin/bash
 set -e
 
+# Detect docker command (use .exe on Windows/WSL)
+if command -v docker.exe &> /dev/null; then
+    DOCKER_CMD="docker.exe"
+elif command -v docker &> /dev/null; then
+    DOCKER_CMD="docker"
+else
+    echo "ERROR: docker not found"
+    exit 1
+fi
+
 echo "═══════════════════════════════════════════════════════════════"
 echo "  🏗️  STEP 1: Build Predictive Scaling Engine"
 echo "═══════════════════════════════════════════════════════════════"
@@ -54,7 +64,7 @@ IMAGE_TAG="${1:-dev}"
 echo "📦 Building image: ${IMAGE_NAME}:${IMAGE_TAG}"
 echo ""
 
-docker build -t ${IMAGE_NAME}:${IMAGE_TAG} .
+$DOCKER_CMD build -t ${IMAGE_NAME}:${IMAGE_TAG} .
 
 if [ $? -eq 0 ]; then
     echo ""
@@ -63,7 +73,7 @@ if [ $? -eq 0 ]; then
     echo "═══════════════════════════════════════════════════════════════"
     echo ""
     echo "📦 Image: ${IMAGE_NAME}:${IMAGE_TAG}"
-    docker images | grep predictive-scaling-engine | head -1
+    $DOCKER_CMD images | grep predictive-scaling-engine | head -1
     echo ""
     echo "📋 Next: Run deploy.sh to deploy to Kubernetes"
     echo "   ./scripts/deploy.sh"

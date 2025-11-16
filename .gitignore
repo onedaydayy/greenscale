@@ -3,12 +3,15 @@ k3s-kubeconfig.yaml
 k3s-config.yaml
 *.kubeconfig
 .idea/
+.vscode
 .venv/
 *.yaml
 **/pkg/consolidation_engine/__pycache__/
 
 # Tar archives
 *.tar
+*.tar.gz
+
 # .NET build artifacts
 bin/
 obj/
@@ -18,7 +21,7 @@ obj/
 *.deps.json
 *.runtimeconfig.json
 
-# Documentation 
+# Documentation
 **/pkg/consolidation_engine/docs/
 **/pkg/consolidation_engine/README.md
 *.txt
@@ -26,3 +29,8 @@ obj/
 __pycache__/
 *.py[cod]
 *.class
+
+# Proto generated files (compiled at build time in Dockerfiles)
+*_pb2.py
+*_pb2_grpc.py
+

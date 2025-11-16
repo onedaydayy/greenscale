@@ -67,14 +67,16 @@ def main():
     
     # Evaluate
     metrics = model.evaluate(X_test, y_cpu_test, y_mem_test)
-    
-    # Save model
-    model.save_model('model.pkl')
-    
+
+    # Save model (use MODEL_PATH env var if set, otherwise default to model.pkl)
+    model_path = os.getenv("MODEL_PATH", "model.pkl")
+    model.save_model(model_path)
+
     logger.info("✅ Training complete!")
+    logger.info(f"Model saved to: {model_path}")
     logger.info(f"Model version: {model.model_version}")
     logger.info(f"Overall R² Score: {metrics['overall_r2']:.3f}")
-    
+
     return 0
 
 

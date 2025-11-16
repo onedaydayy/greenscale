@@ -1,0 +1,8 @@
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+pydantic==2.10.3
+kubernetes==31.0.0
+httpx==0.28.1
+grpcio>=1.60.0
+grpcio-tools>=1.60.0
+protobuf>=4.25.0

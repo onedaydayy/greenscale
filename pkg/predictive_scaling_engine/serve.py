@@ -15,6 +15,9 @@ from prometheus_client import start_http_server, Counter, Histogram, Gauge, Info
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 import requests
+from grpc_health.v1 import health
+from grpc_health.v1 import health_pb2
+from grpc_health.v1 import health_pb2_grpc
 
 # Import generated protobuf code
 import predictive_scaling_pb2
@@ -635,21 +638,30 @@ def serve():
     metrics_port = int(os.getenv('METRICS_PORT', '9000'))
     start_http_server(metrics_port)
     logger.info(f"📊 Prometheus metrics server started on port {metrics_port}")
-    
+
     # Create gRPC server
     grpc_port = int(os.getenv('GRPC_PORT', '50054'))
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
-    
+
     predictive_scaling_pb2_grpc.add_PredictiveServiceServicer_to_server(
         PredictiveServicer(), server
     )
-    
+
+    # Add health checking service
+    health_servicer = health.HealthServicer()
+    health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
+
+    # Set service health status
+    health_servicer.set("", health_pb2.HealthCheckResponse.SERVING)
+    health_servicer.set("PredictiveService", health_pb2.HealthCheckResponse.SERVING)
+
     server.add_insecure_port(f'[::]:{grpc_port}')
     server.start()
-    
+
     logger.info(f"🚀 Predictive Scaling Engine gRPC server started on port {grpc_port}")
+    logger.info("✅ Health checking service enabled")
     logger.info("✅ Ready to serve predictions...")
-    
+
     try:
         server.wait_for_termination()
     except KeyboardInterrupt:

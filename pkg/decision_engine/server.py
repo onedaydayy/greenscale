@@ -9,6 +9,9 @@ from signals_pb2 import LocationRequest, ZoneRequest  # type: ignore
 import signals_pb2_grpc as signals_pb2_grpc  # type: ignore
 from prometheus_client import Counter, Histogram, Gauge, start_http_server
 import requests
+from grpc_health.v1 import health
+from grpc_health.v1 import health_pb2
+from grpc_health.v1 import health_pb2_grpc
 
 from node_manager import NodeManager
 from decision_logic import (
@@ -28,35 +31,14 @@ def _get_signals_stub():
     return signals_pb2_grpc.SustainabilitySignalsStub(channel)
 
 
-def _get_consolidation_stub():
-    """Get consolidation engine gRPC stub (optional integration)."""
-    addr = os.getenv(
-        "CONSOLIDATION_ENGINE_ADDR",
-        "consolidation-engine.greenscale.svc.cluster.local:50052",
-    )
-    channel = grpc.insecure_channel(addr)
-    
-    # Import consolidation engine proto (optional dependency)
-    try:
-        import consolidation_engine_pb2_grpc as ce_pb2_grpc
-        return ce_pb2_grpc.ConsolidationEngineStub(channel)
-    except ImportError:
-        logging.warning("Consolidation engine proto not available, integration disabled")
-        return None
-
-
 # Prometheus client metrics (exported on METRICS_PORT)
-RPC_REQUESTS = Counter("decision_engine_rpc_requests_total", "Total RPC requests", ["method"]) 
-RPC_ERRORS = Counter("decision_engine_rpc_errors_total", "Total RPC errors", ["method"]) 
-RPC_LATENCY = Histogram("decision_engine_rpc_latency_seconds", "RPC latency in seconds", ["method"]) 
+RPC_REQUESTS = Counter("decision_engine_rpc_requests_total", "Total RPC requests", ["method"])
+RPC_ERRORS = Counter("decision_engine_rpc_errors_total", "Total RPC errors", ["method"])
+RPC_LATENCY = Histogram("decision_engine_rpc_latency_seconds", "RPC latency in seconds", ["method"])
 GAUGE_CARBON = Gauge("decision_engine_last_carbon_g_per_kwh", "Last observed carbon intensity (gCO2/kWh)")
 GAUGE_TEMP = Gauge("decision_engine_last_zone_temperature_c", "Last observed zone temperature (C)")
 GAUGE_CPU = Gauge("decision_engine_cluster_cpu_utilization_ratio", "Cluster CPU utilization (0-1)")
 GAUGE_MEM = Gauge("decision_engine_cluster_memory_utilization_ratio", "Cluster memory utilization (0-1)")
-
-# Consolidation Engine integration metrics (optional)
-CONSOLIDATION_NOTIFICATIONS = Counter("decision_engine_consolidation_notifications_total", "Placement notifications sent to consolidation engine", ["status"])
-CONSOLIDATION_INTEGRATION_HEALTH = Gauge("decision_engine_consolidation_integration_health", "Consolidation engine integration health (1=healthy, 0=unhealthy)")
 
 
 def _start_metrics_server():
@@ -87,17 +69,11 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
     def __init__(self):
         self.node_manager = NodeManager()
         self.cost_weights = CostWeights()
-        
-        # Consolidation engine integration (optional)
-        self.consolidation_integration_enabled = os.getenv(
-            "CONSOLIDATION_INTEGRATION_ENABLED", "false"
-        ).lower() == "true"
-        
+
         logging.info(
             f"DecisionEngine initialized with weights: "
             f"energy={self.cost_weights.energy}, wakeup={self.cost_weights.wakeup}, "
-            f"thermal={self.cost_weights.thermal}, renewable={self.cost_weights.renewable}, "
-            f"consolidation_integration={self.consolidation_integration_enabled}"
+            f"thermal={self.cost_weights.thermal}, renewable={self.cost_weights.renewable}"
         )
 
     def GetOptimalNode(self, request, context):  # noqa: N802 (gRPC naming)
@@ -136,10 +112,42 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
                 return pb2.NodePlacementResponse()
 
             # Filter candidates that can accommodate the workload
-            valid_candidates = [
-                node for node in candidates
-                if can_accommodate_workload(node, workload)
-            ]
+            # For RUNNING nodes: check available resources
+            # For STOPPED nodes: check total capacity (they're empty when powered on)
+            logging.info(f"Filtering {len(candidates)} candidates for capacity...")
+            valid_candidates = []
+            filtered_out = []
+            for node in candidates:
+                if node.power_state == "running":
+                    # Running node: check available resources
+                    if node.available_cpu_cores >= workload.cpu_cores and \
+                       node.available_memory_gb >= workload.memory_gb:
+                        valid_candidates.append(node)
+                    else:
+                        filtered_out.append(node)
+                        logging.warning(
+                            f"  Filtered out {node.node_id} (running): insufficient available capacity "
+                            f"(available cpu={node.available_cpu_cores:.2f}/{node.cpu_cores}, mem={node.available_memory_gb:.2f}/{node.memory_gb}GB "
+                            f"but need cpu={workload.cpu_cores:.2f}, mem={workload.memory_gb:.2f}GB)"
+                        )
+                else:
+                    # Stopped node: check total capacity (will be empty when powered on)
+                    if node.cpu_cores >= workload.cpu_cores and \
+                       node.memory_gb >= workload.memory_gb:
+                        valid_candidates.append(node)
+                        logging.info(
+                            f"  {node.node_id} (stopped): included as candidate "
+                            f"(total capacity cpu={node.cpu_cores}, mem={node.memory_gb}GB sufficient)"
+                        )
+                    else:
+                        filtered_out.append(node)
+                        logging.warning(
+                            f"  Filtered out {node.node_id} (stopped): insufficient total capacity "
+                            f"(has cpu={node.cpu_cores}, mem={node.memory_gb}GB "
+                            f"but need cpu={workload.cpu_cores:.2f}, mem={workload.memory_gb:.2f}GB)"
+                        )
+
+            logging.info(f"  {len(valid_candidates)} candidates passed capacity filter, {len(filtered_out)} filtered out")
 
             if not valid_candidates:
                 logging.warning(
@@ -241,15 +249,7 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
             )
 
             logging.info(f"Selected node: {optimal.node_id} ({reason})")
-            
-            # Notify consolidation engine of placement (optional integration)
-            if self.consolidation_integration_enabled:
-                self._notify_consolidation_engine(
-                    optimal.node_id,
-                    request.pod_name,
-                    request.namespace
-                )
-            
+
             return pb2.NodePlacementResponse(
                 node_name=optimal.node_id,
                 reason=reason,
@@ -323,56 +323,6 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
             parts.append(f"carbon={carbon_intensity:.1f}gCO2/kWh")
 
         return ", ".join(parts)
-    
-    def _notify_consolidation_engine(
-        self,
-        node_name: str,
-        pod_name: str,
-        namespace: str
-    ) -> None:
-        """Notify consolidation engine of new pod placement (optional integration).
-        
-        This helps prevent the consolidation engine from immediately consolidating
-        nodes that just received new pods.
-        
-        Args:
-            node_name: Name of the node where pod was placed
-            pod_name: Name of the placed pod
-            namespace: Kubernetes namespace
-        """
-        try:
-            stub = _get_consolidation_stub()
-            if stub is None:
-                # Integration not available
-                return
-            
-            # Import consolidation engine proto
-            import consolidation_engine_pb2 as ce_pb2
-            
-            # Send notification with short timeout (non-blocking)
-            stub.NotifyPlacement(
-                ce_pb2.PlacementNotification(
-                    node_name=node_name,
-                    pod_name=pod_name,
-                    namespace=namespace
-                ),
-                timeout=2.0  # Short timeout - don't block placement
-            )
-            
-            CONSOLIDATION_NOTIFICATIONS.labels(status="success").inc()
-            CONSOLIDATION_INTEGRATION_HEALTH.set(1)
-            logging.debug(
-                f"Notified consolidation engine of placement: "
-                f"{namespace}/{pod_name} on {node_name}"
-            )
-            
-        except Exception as e:
-            # Log but don't fail - notification is optional
-            CONSOLIDATION_NOTIFICATIONS.labels(status="failed").inc()
-            CONSOLIDATION_INTEGRATION_HEALTH.set(0)
-            logging.debug(
-                f"Failed to notify consolidation engine (non-critical): {e}"
-            )
 
 
 def serve():
@@ -380,9 +330,21 @@ def serve():
     _start_metrics_server()
     port = int(os.getenv("PORT", "50051"))
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
+
+    # Add main service
     pb2_grpc.add_DecisionEngineServicer_to_server(DecisionEngineServicer(), server)
+
+    # Add health checking service
+    health_servicer = health.HealthServicer()
+    health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
+
+    # Set service health status
+    health_servicer.set("", health_pb2.HealthCheckResponse.SERVING)
+    health_servicer.set("DecisionEngine", health_pb2.HealthCheckResponse.SERVING)
+
     server.add_insecure_port(f"[::]:{port}")
     logging.info("DecisionEngine gRPC server listening on port %d", port)
+    logging.info("Health checking service enabled")
     server.start()
     server.wait_for_termination()
 

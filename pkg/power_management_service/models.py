@@ -7,10 +7,16 @@ class HardwareSpecs(BaseModel):
     """Hardware specifications for a node."""
 
     cpu_cores: int = Field(..., description="Number of CPU cores")
+    cpu_model: Optional[str] = Field(None, description="CPU model name (e.g., 'Intel Xeon E5-2670 v2')")
+    cpu_tdp_watts: Optional[int] = Field(None, description="CPU TDP (Thermal Design Power) in watts")
     memory_gb: int = Field(..., description="RAM in GB")
     disk_gb: int = Field(..., description="Disk size in GB")
-    power_draw_watts: int = Field(..., description="Power consumption in watts")
+    power_draw_idle_watts: int = Field(..., description="Idle power consumption in watts (baseline)")
+    power_draw_max_watts: int = Field(..., description="Maximum power consumption in watts (full load)")
     boot_time_seconds: int = Field(default=30, description="Expected boot time in seconds")
+
+    # Deprecated: kept for backward compatibility with old registrations
+    power_draw_watts: Optional[int] = Field(None, description="[DEPRECATED] Use power_draw_idle_watts and power_draw_max_watts")
 
 
 class NodeMetadata(BaseModel):

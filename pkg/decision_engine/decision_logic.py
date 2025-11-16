@@ -270,6 +270,12 @@ def select_optimal_node(
         carbon = node_carbon_intensity.get(node.node_id) if node_carbon_intensity else None
         cost = calculate_total_cost(node, workload, weights, temp, carbon)
         costs.append(cost)
+        # Log each candidate for debugging
+        logging.info(
+            f"  Candidate {node.node_id:15s} | cost={cost:7.2f} | state={node.power_state:8s} | "
+            f"cpu={node.available_cpu_cores:.1f}/{node.cpu_cores} | mem={node.available_memory_gb:.1f}/{node.memory_gb}GB | "
+            f"idle_power={node.idle_power_watts}W | temp={temp:.1f}°C | zone={node.zone}"
+        )
 
     costs = np.array(costs)
 

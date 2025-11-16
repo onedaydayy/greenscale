@@ -278,6 +278,25 @@ class NodeService:
                 logging.info(f"Node {node_id} (VM: {vm_name}) powered on successfully")
                 return True, f"VM {vm_name} started successfully"
             else:
+                # vmEngine failed - check if VM is actually already running (fallback)
+                logging.warning(f"vmEngine failed to start {vm_name}: {message}")
+                logging.info(f"Checking if VM {vm_name} is already running via multipass fallback...")
+
+                try:
+                    import subprocess
+                    result = subprocess.run(
+                        ["multipass", "info", vm_name],
+                        capture_output=True,
+                        text=True,
+                        timeout=5
+                    )
+                    if result.returncode == 0 and "Running" in result.stdout:
+                        logging.info(f"VM {vm_name} is already running - updating state in etcd")
+                        self.update_state(node_id, "running", increment_boot_count=False)
+                        return True, f"VM {vm_name} is already running (vmEngine unreachable, used multipass fallback)"
+                except Exception as fallback_err:
+                    logging.warning(f"Multipass fallback check failed: {fallback_err}")
+
                 logging.error(f"Failed to power on node {node_id}: {message}")
                 return False, f"Failed to start VM {vm_name}: {message}"
 

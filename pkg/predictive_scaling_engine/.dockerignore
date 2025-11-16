@@ -1,3 +1,8 @@
+# Ignore compiled proto files (compiled at build time in Dockerfile)
+*_pb2.py
+*_pb2_grpc.py
+
+# Ignore Python cache
 __pycache__/
 *.pyc
 *.pyo
@@ -10,7 +15,24 @@ dist/
 build/
 .venv/
 venv/
+
+# Ignore test files
+test/
+test_*.py
+
+# Ignore logs
 *.log
+
+# Ignore IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Ignore git files
 .git/
 .gitignore
+
+# Ignore documentation
 README.md

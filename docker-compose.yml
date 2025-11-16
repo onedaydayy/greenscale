@@ -58,6 +58,23 @@ services:
     networks:
       - greenscale
 
+  power_monitor:
+    build:
+      context: ./pkg/power_monitor
+    image: greenscale/power-monitor:dev
+    container_name: power_monitor
+    environment:
+      - PROMETHEUS_BASE_URL=http://prometheus:9090
+      - ETCD_ENDPOINTS=etcd:2379
+      - SUSTAINABILITY_SIGNALS_ADDR=sustainability_signals:50053
+      - METRICS_PORT=9003
+      - UPDATE_INTERVAL_SECONDS=30
+      - DEFAULT_CARBON_INTENSITY=300.0
+    ports:
+      - "9003:9003"
+    networks:
+      - greenscale
+
   vmengine:
     build:
       context: ./pkg/vmengine
@@ -76,6 +93,31 @@ services:
       - /var/snap/multipass/common/multipass_socket:/var/snap/multipass/common/multipass_socket
     # Note: May need privileged mode or specific capabilities to access multipass
     # privileged: true
+
+  workload_simulator:
+    build:
+      context: ./pkg/workload_simulator
+    image: greenscale/workload-simulator:dev
+    container_name: workload_simulator
+    environment:
+      - PORT=8100
+    ports:
+      - "8100:8100"
+    networks:
+      - greenscale
+
+  control_panel:
+    build:
+      context: ./pkg/control_panel
+    image: greenscale/control-panel:dev
+    container_name: control_panel
+    environment:
+      - PORT=8200
+      - WORKLOAD_SIMULATOR_URL=http://workload_simulator:8100
+    ports:
+      - "8200:8200"
+    networks:
+      - greenscale
 
 networks:
   greenscale:

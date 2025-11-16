@@ -1,0 +1,21 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: greenscale
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: predictive-model-storage
+  namespace: greenscale
+  labels:
+    app: predictive-scaling-engine
+    component: model-storage
+spec:
+  accessModes:
+    - ReadWriteOnce  # local-path storage only supports RWO (node-local storage)
+  resources:
+    requests:
+      storage: 100Mi  # Model is typically 5-50MB, giving buffer
+  storageClassName: local-path  # k3s default storage class

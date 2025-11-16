@@ -7,6 +7,15 @@ set -e
 
 VMENGINE_HOST="${VMENGINE_HOST:-localhost:5209}"
 
+# Detect multipass command (use .exe on Windows/WSL)
+if command -v multipass.exe &> /dev/null; then
+    MULTIPASS_CMD="multipass.exe"
+elif command -v multipass &> /dev/null; then
+    MULTIPASS_CMD="multipass"
+else
+    MULTIPASS_CMD=""
+fi
+
 echo "=================================================="
 echo "WARNING: VM Cleanup (Nuclear Option)"
 echo "=================================================="
@@ -47,13 +56,13 @@ if ! grpcurl -plaintext "$VMENGINE_HOST" list &> /dev/null; then
     echo ""
 
     # Fallback: Use multipass directly
-    if ! command -v multipass &> /dev/null; then
+    if [ -z "$MULTIPASS_CMD" ]; then
         echo "ERROR: multipass is not installed"
         exit 1
     fi
 
     echo "Listing all VMs..."
-    VM_LIST=$(multipass list --format csv | tail -n +2 | cut -d',' -f1)
+    VM_LIST=$($MULTIPASS_CMD list --format csv | tail -n +2 | cut -d',' -f1)
 
     if [ -z "$VM_LIST" ]; then
         echo "No VMs found"
@@ -66,7 +75,7 @@ if ! grpcurl -plaintext "$VMENGINE_HOST" list &> /dev/null; then
 
     for vm in $VM_LIST; do
         echo "Deleting VM: $vm"
-        multipass delete "$vm" --purge || echo "Failed to delete $vm"
+        $MULTIPASS_CMD delete "$vm" --purge || echo "Failed to delete $vm"
     done
 
     echo "✓ All VMs deleted via multipass"
@@ -133,8 +142,8 @@ echo ""
 
 if [ $FAIL_COUNT -gt 0 ]; then
     echo "Some VMs failed to delete. You may need to manually clean them up:"
-    echo "  multipass list"
-    echo "  multipass delete <vm-name> --purge"
+    echo "  $MULTIPASS_CMD list"
+    echo "  $MULTIPASS_CMD delete <vm-name> --purge"
     exit 1
 fi
 
