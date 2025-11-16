@@ -6,227 +6,598 @@
     <title>GreenScale Control Panel</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
-        .status-ready { color: #10b981; }
-        .status-notready { color: #ef4444; }
+        /* Dark theme base */
+        :root {
+            --bg-primary: #0f172a;
+            --bg-secondary: #1e293b;
+            --bg-tertiary: #334155;
+            --text-primary: #f1f5f9;
+            --text-secondary: #cbd5e1;
+            --text-tertiary: #94a3b8;
+            --accent-green: #10b981;
+            --accent-blue: #3b82f6;
+            --accent-purple: #8b5cf6;
+            --accent-orange: #f59e0b;
+            --accent-red: #ef4444;
+            --border-color: #334155;
+        }
+
+        body {
+            background: linear-gradient(135deg, var(--bg-primary) 0%, #1a2332 100%);
+            color: var(--text-primary);
+            min-height: 100vh;
+        }
+
+        /* Card styles */
+        .card {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        .card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 12px rgba(0, 0, 0, 0.4);
+        }
+
+        /* Badge styles */
         .badge {
             display: inline-block;
             padding: 0.25rem 0.75rem;
-            border-radius: 0.375rem;
+            border-radius: 6px;
             font-size: 0.875rem;
             font-weight: 500;
+            border: 1px solid transparent;
         }
-        .badge-green { background-color: #d1fae5; color: #065f46; }
-        .badge-yellow { background-color: #fef3c7; color: #92400e; }
-        .badge-red { background-color: #fee2e2; color: #991b1b; }
-        .badge-blue { background-color: #dbeafe; color: #1e40af; }
-        .badge-gray { background-color: #e5e7eb; color: #374151; }
-        .badge-purple { background-color: #e9d5ff; color: #6b21a8; }
+
+        .badge-green { background-color: rgba(16, 185, 129, 0.2); color: #10b981; border-color: rgba(16, 185, 129, 0.3); }
+        .badge-yellow { background-color: rgba(245, 158, 11, 0.2); color: #f59e0b; border-color: rgba(245, 158, 11, 0.3); }
+        .badge-red { background-color: rgba(239, 68, 68, 0.2); color: #ef4444; border-color: rgba(239, 68, 68, 0.3); }
+        .badge-blue { background-color: rgba(59, 130, 246, 0.2); color: #3b82f6; border-color: rgba(59, 130, 246, 0.3); }
+        .badge-gray { background-color: rgba(148, 163, 184, 0.2); color: #94a3b8; border-color: rgba(148, 163, 184, 0.3); }
+        .badge-purple { background-color: rgba(139, 92, 246, 0.2); color: #8b5cf6; border-color: rgba(139, 92, 246, 0.3); }
+
+        /* Toast notifications */
         .toast {
             position: fixed;
             top: 20px;
             right: 20px;
             padding: 1rem 1.5rem;
-            border-radius: 0.5rem;
-            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            border-radius: 8px;
+            box-shadow: 0 8px 16px rgba(0, 0, 0, 0.5);
             z-index: 9999;
             animation: slideIn 0.3s ease-out;
+            border-left: 4px solid;
         }
-        .toast-success { background-color: #d1fae5; color: #065f46; border-left: 4px solid #10b981; }
-        .toast-error { background-color: #fee2e2; color: #991b1b; border-left: 4px solid #ef4444; }
+
+        .toast-success { background-color: rgba(16, 185, 129, 0.2); color: #10b981; border-color: #10b981; backdrop-filter: blur(10px); }
+        .toast-error { background-color: rgba(239, 68, 68, 0.2); color: #ef4444; border-color: #ef4444; backdrop-filter: blur(10px); }
+
         @keyframes slideIn {
             from { transform: translateX(100%); opacity: 0; }
             to { transform: translateX(0); opacity: 1; }
         }
+
+        /* Spinner */
         .spinner {
-            border: 2px solid #f3f4f6;
-            border-top: 2px solid #3b82f6;
+            border: 2px solid rgba(148, 163, 184, 0.3);
+            border-top: 2px solid var(--accent-blue);
             border-radius: 50%;
             width: 16px;
             height: 16px;
             animation: spin 1s linear infinite;
             display: inline-block;
         }
+
         @keyframes spin {
             0% { transform: rotate(0deg); }
             100% { transform: rotate(360deg); }
         }
-        .node-card {
+
+        /* Node topology visualization */
+        .node-topology {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 1rem;
+        }
+
+        .node-viz {
+            background: var(--bg-tertiary);
+            border: 2px solid var(--border-color);
+            border-radius: 8px;
+            padding: 1rem;
+            min-width: 200px;
+            flex: 1;
+            transition: all 0.3s;
+        }
+
+        .node-viz.status-ready {
+            border-color: var(--accent-green);
+            box-shadow: 0 0 12px rgba(16, 185, 129, 0.2);
+        }
+
+        .node-viz.status-notready {
+            border-color: var(--accent-red);
+            box-shadow: 0 0 12px rgba(239, 68, 68, 0.2);
+        }
+
+        .node-viz:hover {
+            transform: scale(1.03);
+            box-shadow: 0 0 20px rgba(59, 130, 246, 0.3);
+        }
+
+        .pod-pill {
+            display: inline-block;
+            padding: 0.2rem 0.5rem;
+            border-radius: 4px;
+            font-size: 0.7rem;
+            background: rgba(59, 130, 246, 0.2);
+            border: 1px solid rgba(59, 130, 246, 0.3);
+            cursor: help;
+            transition: all 0.2s;
+        }
+
+        .pod-pill:hover {
+            transform: scale(1.05);
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+        }
+
+        .pod-pill.ns-greenscale { background: rgba(16, 185, 129, 0.2); border-color: rgba(16, 185, 129, 0.3); color: #10b981; }
+        .pod-pill.ns-monitoring { background: rgba(245, 158, 11, 0.2); border-color: rgba(245, 158, 11, 0.3); color: #f59e0b; }
+        .pod-pill.ns-datastore { background: rgba(139, 92, 246, 0.2); border-color: rgba(139, 92, 246, 0.3); color: #8b5cf6; }
+        .pod-pill.ns-default { background: rgba(59, 130, 246, 0.2); border-color: rgba(59, 130, 246, 0.3); color: #3b82f6; }
+        .pod-pill.ns-kube-system { background: rgba(148, 163, 184, 0.2); border-color: rgba(148, 163, 184, 0.3); color: #94a3b8; }
+
+        /* Progress bars */
+        .progress-bar {
+            width: 100%;
+            height: 8px;
+            background: rgba(148, 163, 184, 0.2);
+            border-radius: 4px;
             overflow: hidden;
         }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, var(--accent-blue), var(--accent-purple));
+            border-radius: 4px;
+            transition: width 0.5s ease;
+        }
+
+        .progress-fill.high { background: linear-gradient(90deg, var(--accent-orange), var(--accent-red)); }
+
+        /* Modal */
+        .modal {
+            backdrop-filter: blur(8px);
+            background-color: rgba(15, 23, 42, 0.8);
+        }
+
+        .modal-content {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+        }
+
+        /* Button styles */
+        .btn {
+            padding: 0.5rem 1rem;
+            border-radius: 8px;
+            font-weight: 500;
+            transition: all 0.2s;
+            border: none;
+            cursor: pointer;
+        }
+
+        .btn:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.3);
+        }
+
+        .btn-primary { background: linear-gradient(135deg, #3b82f6, #2563eb); color: white; }
+        .btn-success { background: linear-gradient(135deg, #10b981, #059669); color: white; }
+        .btn-danger { background: linear-gradient(135deg, #ef4444, #dc2626); color: white; }
+        .btn-warning { background: linear-gradient(135deg, #f59e0b, #d97706); color: white; }
+        .btn-secondary { background: var(--bg-tertiary); color: var(--text-primary); }
+
+        .btn-warning:hover {
+            background: linear-gradient(135deg, #d97706, #b45309);
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(245, 158, 11, 0.4);
+        }
+
+        /* Smooth transitions for data updates */
+        .fade-update {
+            animation: fadeUpdate 0.5s ease;
+        }
+
+        @keyframes fadeUpdate {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+
+        /* Table styles */
+        table {
+            width: 100%;
+            border-collapse: separate;
+            border-spacing: 0;
+        }
+
+        th {
+            background: var(--bg-tertiary);
+            padding: 0.5rem;
+            text-align: left;
+            font-size: 0.875rem;
+            font-weight: 600;
+            color: var(--text-secondary);
+            border-bottom: 2px solid var(--border-color);
+        }
+
+        td {
+            padding: 0.5rem;
+            border-bottom: 1px solid var(--border-color);
+            color: var(--text-primary);
+            font-size: 0.875rem;
+        }
+
+        tr:hover {
+            background: rgba(59, 130, 246, 0.05);
+        }
+
+        /* Metrics grid */
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 1rem;
+        }
+
+        .metric-card {
+            background: var(--bg-tertiary);
+            padding: 1rem;
+            border-radius: 8px;
+            border: 1px solid var(--border-color);
+        }
+
+        .metric-value {
+            font-size: 2rem;
+            font-weight: 700;
+            background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .metric-label {
+            font-size: 0.875rem;
+            color: var(--text-tertiary);
+            margin-top: 0.25rem;
+        }
+
+        /* Collapsible sections */
         .collapsible-content {
             max-height: 0;
             overflow: hidden;
             transition: max-height 0.3s ease-out;
         }
+
         .collapsible-content.expanded {
-            max-height: 1000px;
-            overflow-y: auto;
+            max-height: 2000px;
         }
-        .pods-list {
-            max-height: 400px;
-            overflow-y: auto;
+
+        /* Header glow */
+        .header-glow {
+            text-shadow: 0 0 20px rgba(59, 130, 246, 0.5);
         }
-        .namespace-greenscale { color: #10b981; }
-        .namespace-default { color: #3b82f6; }
-        .namespace-monitoring { color: #f59e0b; }
-        .namespace-datastore { color: #8b5cf6; }
-        .namespace-kube-system { color: #6b7280; }
+
+        /* Pulse animation for live indicator */
+        .pulse {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        /* Custom scrollbar styling for dark theme */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: rgba(148, 163, 184, 0.1);
+            border-radius: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.3);
+            border-radius: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(148, 163, 184, 0.5);
+        }
+
+        /* Global tabs styling */
+        .global-tabs {
+            display: flex;
+            gap: 0.5rem;
+            margin-bottom: 1rem;
+            border-bottom: 2px solid var(--border-color);
+            padding-bottom: 0.5rem;
+        }
+
+        .global-tab-btn {
+            padding: 0.75rem 1.5rem;
+            border-radius: 8px 8px 0 0;
+            font-weight: 600;
+            transition: all 0.2s;
+            border: none;
+            cursor: pointer;
+            background: var(--bg-tertiary);
+            color: var(--text-secondary);
+            font-size: 1rem;
+        }
+
+        .global-tab-btn.active {
+            background: linear-gradient(135deg, #3b82f6, #2563eb);
+            color: white;
+            box-shadow: 0 4px 8px rgba(59, 130, 246, 0.3);
+        }
+
+        .global-tab-btn:hover:not(.active) {
+            background: var(--bg-secondary);
+            transform: translateY(-2px);
+        }
+
+        .global-tab-content {
+            display: none;
+        }
+
+        .global-tab-content.active {
+            display: block;
+        }
+
+        /* Customer workloads grid */
+        .customer-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 1rem;
+        }
+
+        /* Delete button styling */
+        .delete-btn {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: rgba(239, 68, 68, 0.2);
+            color: #ef4444;
+            border: 1px solid rgba(239, 68, 68, 0.4);
+            font-size: 18px;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            line-height: 1;
+        }
+
+        .delete-btn:hover {
+            background: rgba(239, 68, 68, 0.4);
+            transform: scale(1.1);
+            box-shadow: 0 2px 6px rgba(239, 68, 68, 0.4);
+        }
+
+        /* Workload highlight animation */
+        @keyframes pulse-highlight {
+            0%, 100% {
+                box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7);
+                border-color: rgba(59, 130, 246, 0.5);
+            }
+            50% {
+                box-shadow: 0 0 20px 10px rgba(59, 130, 246, 0);
+                border-color: rgba(59, 130, 246, 1);
+            }
+        }
+
+        .workload-highlight {
+            animation: pulse-highlight 1.5s ease-in-out 3;
+            border-color: #3b82f6 !important;
+        }
+
+        /* Utility classes */
+        .cursor-pointer {
+            cursor: pointer;
+        }
     </style>
 </head>
-<body class="bg-gray-100">
-    <div class="container mx-auto px-4 py-8 max-w-7xl">
+<body>
+    <div class="mx-auto px-8 py-4 w-full">
         <!-- Header -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
+        <div class="card p-4 mb-4">
             <div class="flex justify-between items-center">
                 <div>
-                    <h1 class="text-3xl font-bold text-gray-800 mb-2">GreenScale Control Panel</h1>
-                    <p class="text-gray-600">Energy-aware scheduling introspection and control dashboard</p>
+                    <h1 class="text-3xl font-bold header-glow mb-1">GreenScale Control Panel</h1>
+                    <p class="text-gray-400 text-sm">Energy-aware scheduling introspection and control dashboard</p>
                 </div>
-                <div class="text-right">
-                    <div class="text-sm text-gray-500 mb-2">
-                        Last updated: <span id="lastUpdate">Never</span>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <label class="flex items-center cursor-pointer">
+                <div class="flex items-center gap-3">
+                    <button onclick="triggerConsolidation()" class="btn btn-warning text-sm" title="Immediately analyze and trigger consolidation">
+                        ⚡ Force Consolidation
+                    </button>
+                    <button onclick="refreshAll()" class="btn btn-secondary text-sm">
+                        🔄 Refresh
+                    </button>
+                    <div class="text-right ml-4">
+                        <div class="flex items-center gap-2 mb-1">
+                            <span class="inline-block w-2 h-2 bg-green-500 rounded-full pulse"></span>
+                            <span class="text-sm text-gray-400">Live</span>
+                        </div>
+                        <div class="text-xs text-gray-400 mb-1">
+                            Last updated: <span id="lastUpdate" class="text-blue-400">Never</span>
+                        </div>
+                        <label class="flex items-center justify-end cursor-pointer">
                             <input type="checkbox" id="autoRefresh" checked class="mr-2">
-                            <span class="text-sm text-gray-700">Auto-refresh (10s)</span>
+                            <span class="text-xs text-gray-300">Auto-refresh (10s)</span>
                         </label>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- Control Panel -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-            <h2 class="text-xl font-semibold text-gray-800 mb-4">Control Panel</h2>
-            <div class="flex flex-wrap gap-3">
-                <button onclick="showCustomerModal()" class="bg-green-600 hover:bg-green-700 text-white font-medium py-2 px-4 rounded-lg transition">
-                    Add Customer Container
-                </button>
-                <button onclick="showStressTestModal()" class="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-lg transition">
-                    Start Stress Test
-                </button>
-                <button onclick="refreshAll()" class="bg-gray-600 hover:bg-gray-700 text-white font-medium py-2 px-4 rounded-lg transition">
-                    Refresh Dashboard
-                </button>
-                <a href="http://localhost:3000" target="_blank" class="bg-purple-600 hover:bg-purple-700 text-white font-medium py-2 px-4 rounded-lg transition inline-block">
-                    Open Grafana
-                </a>
+        <!-- Global Navigation Tabs -->
+        <div class="global-tabs">
+            <button onclick="switchGlobalTab('overview')" id="global-tab-overview" class="global-tab-btn active">
+                Cluster Overview
+            </button>
+            <button onclick="switchGlobalTab('logs')" id="global-tab-logs" class="global-tab-btn">
+                Event Logs
+            </button>
+        </div>
+
+        <!-- Cluster Overview Tab Content -->
+        <div id="content-overview" class="global-tab-content active">
+        <!-- Two-column layout: Cluster Metrics and Active Stress Tests -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+            <!-- Cluster Metrics -->
+            <div class="card p-4">
+                <h2 class="text-lg font-semibold mb-3">Cluster Metrics</h2>
+                <div class="grid grid-cols-3 gap-3">
+                    <div class="metric-card">
+                        <div class="metric-value text-xl" id="totalNodes">-</div>
+                        <div class="metric-label text-xs">Total Nodes</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-value text-xl" id="readyNodes">-</div>
+                        <div class="metric-label text-xs">Ready Nodes</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-value text-xl" id="totalPods">-</div>
+                        <div class="metric-label text-xs">Total Pods</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-value text-xl" id="customerPods">-</div>
+                        <div class="metric-label text-xs">Customer Workloads</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-value text-xl" id="recentDecisions">-</div>
+                        <div class="metric-label text-xs">Recent Decisions</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-value text-xl" id="consolidationEvents">-</div>
+                        <div class="metric-label text-xs">Consolidation Events</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Active Stress Tests -->
+            <div class="card p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <h2 class="text-lg font-semibold">Active Stress Tests</h2>
+                    <button onclick="showStressTestModal()" class="btn btn-primary text-sm">
+                        Start Stress Test
+                    </button>
+                </div>
+                <div id="stressTestsContent">
+                    <p class="text-gray-400">Loading...</p>
+                </div>
             </div>
         </div>
 
-        <!-- Active Stress Tests -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-            <h2 class="text-xl font-semibold text-gray-800 mb-4">Active Stress Tests</h2>
-            <div class="overflow-x-auto">
-                <table class="min-w-full divide-y divide-gray-200">
-                    <thead class="bg-gray-50">
-                        <tr>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Job ID</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Target Node</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Intensity</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Elapsed Time</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody class="bg-white divide-y divide-gray-200" id="stressJobsBody">
-                        <tr>
-                            <td colspan="6" class="px-6 py-4 text-center text-gray-500">Loading...</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- Cluster Nodes with Pod Mapping -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-            <h2 class="text-xl font-semibold text-gray-800 mb-4">Cluster Nodes & Pod Mapping</h2>
-            <div id="nodesWithPods">
-                <p class="text-gray-500">Loading...</p>
+        <!-- Cluster Topology Visualization (Full Width) -->
+        <div class="card p-4 mb-4">
+            <h2 class="text-lg font-semibold mb-3">Cluster Topology</h2>
+            <div id="nodeTopology" class="node-topology">
+                <p class="text-gray-400">Loading...</p>
             </div>
         </div>
 
         <!-- Customer Workloads -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-            <h2 class="text-xl font-semibold text-gray-800 mb-4">Customer Workloads</h2>
-            <div class="overflow-x-auto">
-                <table class="min-w-full divide-y divide-gray-200">
-                    <thead class="bg-gray-50">
+        <div class="card p-4 mb-4">
+            <div class="flex justify-between items-center mb-3">
+                <h2 class="text-lg font-semibold">Customer Workloads</h2>
+                <button onclick="showCustomerModal()" class="btn btn-success text-sm">
+                    + Deploy Workload
+                </button>
+            </div>
+            <div id="customerWorkloadsContainer" class="customer-grid">
+                <p class="text-gray-400">Loading...</p>
+            </div>
+        </div>
+        </div>
+
+        <!-- Event Logs Tab Content -->
+        <div id="content-logs" class="global-tab-content">
+        <!-- Tabbed Logs: Placement Decisions / Consolidation Events -->
+        <div class="card p-4 mb-4">
+            <div class="flex justify-between items-center mb-3">
+                <div class="flex gap-2">
+                    <button id="tabDecisions" onclick="switchTab('decisions')" class="btn btn-primary text-sm">
+                        Placement Decisions
+                    </button>
+                    <button id="tabConsolidations" onclick="switchTab('consolidations')" class="btn btn-secondary text-sm">
+                        Consolidation Events
+                    </button>
+                </div>
+            </div>
+
+            <!-- Placement Decisions Tab -->
+            <div id="decisionsTab" class="overflow-x-auto">
+                <table>
+                    <thead>
                         <tr>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Pod Name</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Node Placement</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                            <th class="text-xs py-2">Time</th>
+                            <th class="text-xs py-2">Pod</th>
+                            <th class="text-xs py-2">Node</th>
+                            <th class="text-xs py-2">Reason</th>
+                            <th class="text-xs py-2">Details</th>
                         </tr>
                     </thead>
-                    <tbody class="bg-white divide-y divide-gray-200" id="customerWorkloadsBody">
+                    <tbody id="decisionsBody">
                         <tr>
-                            <td colspan="4" class="px-6 py-4 text-center text-gray-500">Loading...</td>
+                            <td colspan="5" class="text-center text-gray-400 text-sm py-2">Loading...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Consolidation Events Tab (Hidden by Default) -->
+            <div id="consolidationsTab" class="hidden overflow-x-auto">
+                <table>
+                    <thead>
+                        <tr>
+                            <th class="text-xs py-2">Time</th>
+                            <th class="text-xs py-2">Action</th>
+                            <th class="text-xs py-2">Details</th>
+                            <th class="text-xs py-2">Nodes Affected</th>
+                            <th class="text-xs py-2">Pods Moved</th>
+                        </tr>
+                    </thead>
+                    <tbody id="consolidationsBody">
+                        <tr>
+                            <td colspan="5" class="text-center text-gray-400 text-sm py-2">Loading...</td>
                         </tr>
                     </tbody>
                 </table>
             </div>
         </div>
-
-        <!-- Recent Placement Decisions -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-            <h2 class="text-xl font-semibold text-gray-800 mb-4">Recent Placement Decisions (Decision Engine)</h2>
-            <div class="overflow-x-auto">
-                <table class="min-w-full divide-y divide-gray-200">
-                    <thead class="bg-gray-50">
-                        <tr>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Time</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Pod</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Node</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Reason</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Details</th>
-                        </tr>
-                    </thead>
-                    <tbody class="bg-white divide-y divide-gray-200" id="decisionsBody">
-                        <tr>
-                            <td colspan="5" class="px-6 py-4 text-center text-gray-500">Loading...</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- Consolidation Events -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-            <h2 class="text-xl font-semibold text-gray-800 mb-4">Consolidation Events</h2>
-            <div class="overflow-x-auto">
-                <table class="min-w-full divide-y divide-gray-200">
-                    <thead class="bg-gray-50">
-                        <tr>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Time</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Action</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Details</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Pods Moved</th>
-                        </tr>
-                    </thead>
-                    <tbody class="bg-white divide-y divide-gray-200" id="consolidationsBody">
-                        <tr>
-                            <td colspan="4" class="px-6 py-4 text-center text-gray-500">Loading...</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
         </div>
     </div>
 
     <!-- Customer Workload Modal -->
-    <div id="customerModal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-        <div class="bg-white rounded-lg p-8 max-w-md w-full mx-4">
-            <h3 class="text-2xl font-bold text-gray-800 mb-4">Deploy Customer Workload</h3>
+    <div id="customerModal" class="hidden fixed inset-0 modal flex items-center justify-center z-50">
+        <div class="modal-content rounded-lg p-8 max-w-md w-full mx-4">
+            <h3 class="text-2xl font-bold mb-4">Deploy Customer Workload</h3>
             <form id="customerForm" onsubmit="deployCustomerWorkload(event)">
                 <div class="mb-4">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">Workload Name (optional)</label>
-                    <input type="text" id="customerName" placeholder="Auto-generated if empty" class="shadow border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline">
+                    <label class="block text-gray-300 text-sm font-bold mb-2">Workload Name (optional)</label>
+                    <input type="text" id="customerName" placeholder="Auto-generated if empty"
+                        class="w-full py-2 px-3 bg-slate-700 border border-slate-600 rounded text-white focus:outline-none focus:border-blue-500">
                 </div>
                 <div class="mb-4">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">Target Node (optional)</label>
-                    <select id="customerNode" class="shadow border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline">
+                    <label class="block text-gray-300 text-sm font-bold mb-2">Target Node (optional)</label>
+                    <select id="customerNode"
+                        class="w-full py-2 px-3 bg-slate-700 border border-slate-600 rounded text-white focus:outline-none focus:border-blue-500">
                         <option value="">Auto-select (GreenScale decides)</option>
                         <option value="k3s-client-1">k3s-client-1</option>
                         <option value="k3s-client-2">k3s-client-2</option>
@@ -235,18 +606,20 @@
                     </select>
                 </div>
                 <div class="mb-4">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">CPU Request</label>
-                    <input type="text" id="customerCpu" value="100m" class="shadow border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline">
+                    <label class="block text-gray-300 text-sm font-bold mb-2">CPU Request</label>
+                    <input type="text" id="customerCpu" value="100m"
+                        class="w-full py-2 px-3 bg-slate-700 border border-slate-600 rounded text-white focus:outline-none focus:border-blue-500">
                 </div>
                 <div class="mb-6">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">Memory Request</label>
-                    <input type="text" id="customerMemory" value="128Mi" class="shadow border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline">
+                    <label class="block text-gray-300 text-sm font-bold mb-2">Memory Request</label>
+                    <input type="text" id="customerMemory" value="128Mi"
+                        class="w-full py-2 px-3 bg-slate-700 border border-slate-600 rounded text-white focus:outline-none focus:border-blue-500">
                 </div>
                 <div class="flex justify-end gap-3">
-                    <button type="button" onclick="closeCustomerModal()" class="bg-gray-500 hover:bg-gray-600 text-white font-medium py-2 px-4 rounded-lg transition">
+                    <button type="button" onclick="closeCustomerModal()" class="btn btn-secondary">
                         Cancel
                     </button>
-                    <button type="submit" class="bg-green-600 hover:bg-green-700 text-white font-medium py-2 px-4 rounded-lg transition">
+                    <button type="submit" class="btn btn-success">
                         Deploy
                     </button>
                 </div>
@@ -255,21 +628,23 @@
     </div>
 
     <!-- Stress Test Modal -->
-    <div id="stressTestModal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-        <div class="bg-white rounded-lg p-8 max-w-md w-full mx-4">
-            <h3 class="text-2xl font-bold text-gray-800 mb-4">Start Stress Test</h3>
+    <div id="stressTestModal" class="hidden fixed inset-0 modal flex items-center justify-center z-50">
+        <div class="modal-content rounded-lg p-8 max-w-md w-full mx-4">
+            <h3 class="text-2xl font-bold mb-4">Start Stress Test</h3>
             <form id="stressTestForm" onsubmit="startStressTest(event)">
                 <div class="mb-4">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">Intensity</label>
-                    <select id="intensity" class="shadow border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline">
+                    <label class="block text-gray-300 text-sm font-bold mb-2">Intensity</label>
+                    <select id="intensity"
+                        class="w-full py-2 px-3 bg-slate-700 border border-slate-600 rounded text-white focus:outline-none focus:border-blue-500">
                         <option value="light">Light (40% CPU, 400MB RAM)</option>
                         <option value="medium">Medium (70% CPU, 600MB RAM)</option>
                         <option value="heavy" selected>Heavy (95% CPU, 800MB RAM)</option>
                     </select>
                 </div>
                 <div class="mb-4">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">Target Node</label>
-                    <select id="targetNode" class="shadow border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline">
+                    <label class="block text-gray-300 text-sm font-bold mb-2">Target Node</label>
+                    <select id="targetNode"
+                        class="w-full py-2 px-3 bg-slate-700 border border-slate-600 rounded text-white focus:outline-none focus:border-blue-500">
                         <option value="k3s-client-1">k3s-client-1</option>
                         <option value="k3s-client-2">k3s-client-2</option>
                         <option value="k3s-agent1">k3s-agent1</option>
@@ -277,14 +652,15 @@
                     </select>
                 </div>
                 <div class="mb-6">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">Duration (seconds)</label>
-                    <input type="number" id="duration" value="300" min="60" max="3600" class="shadow border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline">
+                    <label class="block text-gray-300 text-sm font-bold mb-2">Duration (seconds)</label>
+                    <input type="number" id="duration" value="300" min="60" max="3600"
+                        class="w-full py-2 px-3 bg-slate-700 border border-slate-600 rounded text-white focus:outline-none focus:border-blue-500">
                 </div>
                 <div class="flex justify-end gap-3">
-                    <button type="button" onclick="closeStressTestModal()" class="bg-gray-500 hover:bg-gray-600 text-white font-medium py-2 px-4 rounded-lg transition">
+                    <button type="button" onclick="closeStressTestModal()" class="btn btn-secondary">
                         Cancel
                     </button>
-                    <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-lg transition">
+                    <button type="submit" class="btn btn-primary">
                         Start Test
                     </button>
                 </div>
@@ -296,11 +672,17 @@
         // API endpoints
         const API_BASE = '';
 
+        // State management
         let autoRefreshInterval = null;
         let lastUpdateTime = null;
-
-        // Track which nodes are expanded (preserve state across refreshes)
-        let expandedNodes = new Set(JSON.parse(localStorage.getItem('expandedNodes') || '[]'));
+        let previousData = {
+            nodes: [],
+            pods: [],
+            decisions: [],
+            consolidations: [],
+            stressJobs: [],
+            customerWorkloads: []
+        };
 
         // Toast notifications
         function showToast(message, type = 'success') {
@@ -315,6 +697,38 @@
             }, 3000);
         }
 
+        // Format timestamp to GMT+8 without year
+        function formatTimestamp(timestamp) {
+            if (!timestamp || timestamp === 'unknown') {
+                return 'Unknown';
+            }
+
+            try {
+                // Parse the timestamp string
+                // Handle both formats: "YYYY-MM-DD HH:MM:SS" and "[YYYY-MM-DD HH:MM:SS,mmm]"
+                let dateStr = timestamp.replace(/[\[\]]/g, '').split(',')[0].trim();
+
+                // Create date object from UTC timestamp
+                let date = new Date(dateStr.replace(' ', 'T') + 'Z'); // Add Z to treat as UTC
+
+                // Get time in GMT+8 by getting UTC time and adding 8 hours offset
+                const gmt8Offset = 8 * 60 * 60 * 1000; // 8 hours in milliseconds
+                const gmt8Time = new Date(date.getTime() + gmt8Offset);
+
+                // Format as "MM/DD HH:MM:SS"
+                const month = String(gmt8Time.getUTCMonth() + 1).padStart(2, '0');
+                const day = String(gmt8Time.getUTCDate()).padStart(2, '0');
+                const hours = String(gmt8Time.getUTCHours()).padStart(2, '0');
+                const minutes = String(gmt8Time.getUTCMinutes()).padStart(2, '0');
+                const seconds = String(gmt8Time.getUTCSeconds()).padStart(2, '0');
+
+                return `${month}/${day} ${hours}:${minutes}:${seconds}`;
+            } catch (error) {
+                console.error('Error parsing timestamp:', timestamp, error);
+                return timestamp;
+            }
+        }
+
         // Update last update time display
         function updateLastUpdateDisplay() {
             if (!lastUpdateTime) {
@@ -327,49 +741,13 @@
             document.getElementById('lastUpdate').textContent = `${diff}s ago`;
         }
 
-        // Fetch and display stress jobs
-        async function fetchStressJobs() {
-            try {
-                const response = await fetch(`${API_BASE}/api/stress/list`);
-                const jobs = await response.json();
-
-                const tbody = document.getElementById('stressJobsBody');
-                if (jobs.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="6" class="px-6 py-4 text-center text-gray-500">No active stress tests</td></tr>';
-                    return;
-                }
-
-                tbody.innerHTML = jobs.map(job => {
-                    const statusBadge = job.status === 'running' ? 'badge-green' :
-                                       job.status === 'completed' ? 'badge-blue' : 'badge-red';
-                    const elapsed = job.elapsed_seconds ? `${job.elapsed_seconds}s` : 'N/A';
-                    const showStop = job.status === 'running';
-
-                    return `
-                        <tr>
-                            <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">${job.job_id}</td>
-                            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${job.target_node || 'N/A'}</td>
-                            <td class="px-6 py-4 whitespace-nowrap">
-                                <span class="badge badge-purple">${job.intensity || 'N/A'}</span>
-                            </td>
-                            <td class="px-6 py-4 whitespace-nowrap">
-                                <span class="badge ${statusBadge}">${job.status}</span>
-                            </td>
-                            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${elapsed}</td>
-                            <td class="px-6 py-4 whitespace-nowrap text-sm">
-                                ${showStop ? `<button onclick="stopStressTest('${job.job_id}')" class="bg-red-600 hover:bg-red-700 text-white font-medium py-1 px-3 rounded transition">Stop</button>` : ''}
-                            </td>
-                        </tr>
-                    `;
-                }).join('');
-            } catch (error) {
-                console.error('Failed to fetch stress jobs:', error);
-                document.getElementById('stressJobsBody').innerHTML = '<tr><td colspan="6" class="px-6 py-4 text-center text-red-500">Error loading stress tests</td></tr>';
-            }
+        // Smooth data comparison (only update if changed)
+        function dataChanged(oldData, newData) {
+            return JSON.stringify(oldData) !== JSON.stringify(newData);
         }
 
-        // Fetch and display nodes with pods
-        async function fetchNodesWithPods() {
+        // Fetch and display cluster topology
+        async function fetchNodeTopology() {
             try {
                 const [nodesResponse, podsResponse] = await Promise.all([
                     fetch(`${API_BASE}/api/nodes`),
@@ -378,6 +756,19 @@
 
                 const nodes = await nodesResponse.json();
                 const pods = await podsResponse.json();
+
+                // Only update if data changed
+                if (!dataChanged(previousData.nodes, nodes) && !dataChanged(previousData.pods, pods)) {
+                    return;
+                }
+
+                previousData.nodes = nodes;
+                previousData.pods = pods;
+
+                // Update metrics
+                document.getElementById('totalNodes').textContent = nodes.length;
+                document.getElementById('readyNodes').textContent = nodes.filter(n => n.status === 'Ready').length;
+                document.getElementById('totalPods').textContent = pods.length;
 
                 // Group pods by node
                 const podsByNode = {};
@@ -389,106 +780,132 @@
                     podsByNode[nodeName].push(pod);
                 });
 
-                const container = document.getElementById('nodesWithPods');
+                const container = document.getElementById('nodeTopology');
                 if (nodes.length === 0) {
-                    container.innerHTML = '<p class="text-gray-500">No nodes found</p>';
+                    container.innerHTML = '<p class="text-gray-400">No nodes found</p>';
                     return;
                 }
 
                 container.innerHTML = nodes.map(node => {
                     const nodePods = podsByNode[node.node_name] || [];
-                    const statusColor = node.status === 'Ready' ? 'badge-green' : 'badge-red';
-                    const nodeId = node.node_name.replace(/[^a-zA-Z0-9]/g, '_');
+                    const statusClass = node.status === 'Ready' ? 'status-ready' : 'status-notready';
+                    const cpuPercent = ((node.cpu_used / node.cpu_cores) * 100).toFixed(1);
+                    const memPercent = ((node.memory_used_gb / node.memory_total_gb) * 100).toFixed(1);
+                    const cpuBarClass = cpuPercent > 80 ? 'high' : '';
+                    const memBarClass = memPercent > 80 ? 'high' : '';
+
+                    // Namespace to CSS class mapping
+                    const namespaceClass = (ns) => {
+                        const mapping = {
+                            'greenscale': 'ns-greenscale',
+                            'monitoring': 'ns-monitoring',
+                            'datastore': 'ns-datastore',
+                            'default': 'ns-default',
+                            'kube-system': 'ns-kube-system',
+                            'kube-node-lease': 'ns-kube-system'
+                        };
+                        return mapping[ns] || 'ns-default';
+                    };
+
+                    // Show all pods without limiting
+                    const podPillsHTML = nodePods.map(pod => {
+                        const isCustomerPod = pod.pod_name.startsWith('customer-demo-');
+                        const clickHandler = isCustomerPod ? `onclick="highlightCustomerWorkload('${pod.pod_name}')"` : '';
+                        const cursorClass = isCustomerPod ? 'cursor-pointer hover:opacity-80' : '';
+                        return `<span class="pod-pill ${namespaceClass(pod.namespace)} ${cursorClass}" ${clickHandler} title="${isCustomerPod ? 'Click to highlight in Customer Workloads (Namespace: ' + pod.namespace + ')' : 'Namespace: ' + pod.namespace}">${pod.pod_name}</span>`;
+                    }).join('');
 
                     return `
-                        <div class="node-card border border-gray-200 rounded-lg mb-4">
-                            <div class="bg-gray-50 p-4 cursor-pointer" onclick="toggleNodePods('${nodeId}')">
-                                <div class="flex justify-between items-center">
-                                    <div class="flex-1">
-                                        <h3 class="text-lg font-semibold text-gray-800">${node.node_name}</h3>
-                                        <div class="flex gap-4 mt-2 text-sm text-gray-600">
-                                            <span>Status: <span class="badge ${statusColor}">${node.status}</span></span>
-                                            <span>CPU: ${node.cpu_used.toFixed(1)}/${node.cpu_cores} cores</span>
-                                            <span>Memory: ${node.memory_used_gb.toFixed(1)}/${node.memory_total_gb.toFixed(1)} GB</span>
-                                            <span>Pods: <strong>${nodePods.length}</strong></span>
-                                        </div>
+                        <div class="node-viz ${statusClass}">
+                            <div class="flex justify-between items-start mb-2">
+                                <h3 class="font-bold text-base">${node.node_name}</h3>
+                                <span class="badge ${node.status === 'Ready' ? 'badge-green' : 'badge-red'}">${node.status}</span>
+                            </div>
+                            <div class="text-xs text-gray-400">
+                                <div class="mb-2">
+                                    <div class="flex justify-between mb-1">
+                                        <span>CPU</span>
+                                        <span>${node.cpu_used.toFixed(1)}/${node.cpu_cores} (${cpuPercent}%)</span>
                                     </div>
-                                    <div class="text-gray-400">
-                                        <svg id="chevron-${nodeId}" class="w-6 h-6 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-                                        </svg>
+                                    <div class="progress-bar">
+                                        <div class="progress-fill ${cpuBarClass}" style="width: ${cpuPercent}%"></div>
                                     </div>
                                 </div>
-                            </div>
-                            <div id="pods-${nodeId}" class="collapsible-content p-4">
-                                ${nodePods.length === 0 ? '<p class="text-gray-500 text-sm">No pods on this node</p>' : `
-                                    <table class="min-w-full text-sm">
-                                        <thead class="bg-gray-100">
-                                            <tr>
-                                                <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Pod Name</th>
-                                                <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Namespace</th>
-                                                <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody class="divide-y divide-gray-200">
-                                            ${nodePods.map(pod => {
-                                                const nsClass = `namespace-${pod.namespace}`;
-                                                const statusBadge = pod.status === 'Running' ? 'badge-green' :
-                                                                   pod.status === 'Pending' ? 'badge-yellow' : 'badge-red';
-                                                return `
-                                                    <tr>
-                                                        <td class="px-4 py-2 font-medium text-gray-900">${pod.pod_name}</td>
-                                                        <td class="px-4 py-2 ${nsClass} font-medium">${pod.namespace}</td>
-                                                        <td class="px-4 py-2"><span class="badge ${statusBadge}">${pod.status}</span></td>
-                                                    </tr>
-                                                `;
-                                            }).join('')}
-                                        </tbody>
-                                    </table>
-                                `}
+                                <div class="mb-2">
+                                    <div class="flex justify-between mb-1">
+                                        <span>Memory</span>
+                                        <span>${node.memory_used_gb.toFixed(1)}/${node.memory_total_gb.toFixed(1)} GB (${memPercent}%)</span>
+                                    </div>
+                                    <div class="progress-bar">
+                                        <div class="progress-fill ${memBarClass}" style="width: ${memPercent}%"></div>
+                                    </div>
+                                </div>
+                                <div class="mt-2 mb-1 text-sm">
+                                    <strong>${nodePods.length}</strong> pod${nodePods.length !== 1 ? 's' : ''} running
+                                </div>
+                                ${nodePods.length > 0 ? `
+                                <div class="mt-2 flex flex-wrap gap-1">
+                                    ${podPillsHTML}
+                                </div>
+                                ` : ''}
                             </div>
                         </div>
                     `;
                 }).join('');
 
-                // Restore expanded states after rendering
-                setTimeout(() => {
-                    expandedNodes.forEach(nodeId => {
-                        const content = document.getElementById(`pods-${nodeId}`);
-                        const chevron = document.getElementById(`chevron-${nodeId}`);
-                        if (content && chevron) {
-                            content.classList.add('expanded');
-                            chevron.classList.add('rotate-180');
-                        }
-                    });
-                }, 0);
-
             } catch (error) {
-                console.error('Failed to fetch nodes with pods:', error);
-                document.getElementById('nodesWithPods').innerHTML = '<p class="text-red-500">Error loading nodes and pods</p>';
+                console.error('Failed to fetch node topology:', error);
+                document.getElementById('nodeTopology').innerHTML = '<p class="text-red-400">Error loading topology</p>';
             }
         }
 
-        function toggleNodePods(nodeId) {
-            const content = document.getElementById(`pods-${nodeId}`);
-            const chevron = document.getElementById(`chevron-${nodeId}`);
+        // Fetch and display stress jobs
+        async function fetchStressJobs() {
+            try {
+                const response = await fetch(`${API_BASE}/api/stress/list`);
+                const jobs = await response.json();
 
-            const isExpanded = content.classList.contains('expanded');
+                if (!dataChanged(previousData.stressJobs, jobs)) {
+                    return;
+                }
 
-            if (isExpanded) {
-                // Collapse
-                content.classList.remove('expanded');
-                chevron.classList.remove('rotate-180');
-                expandedNodes.delete(nodeId);
-            } else {
-                // Expand
-                content.classList.add('expanded');
-                chevron.classList.add('rotate-180');
-                expandedNodes.add(nodeId);
+                previousData.stressJobs = jobs;
+
+                const container = document.getElementById('stressTestsContent');
+                if (jobs.length === 0) {
+                    container.innerHTML = '<p class="text-gray-400 text-center">No active stress tests</p>';
+                    return;
+                }
+
+                container.innerHTML = jobs.map(job => {
+                    const statusBadge = job.status === 'running' ? 'badge-green' :
+                                       job.status === 'completed' ? 'badge-blue' : 'badge-red';
+                    const elapsed = job.elapsed_seconds ? `${job.elapsed_seconds}s` : 'N/A';
+                    const showStop = job.status === 'running';
+
+                    return `
+                        <div class="bg-slate-700 rounded-lg p-2 mb-2 border border-slate-600">
+                            <div class="flex justify-between items-start mb-1">
+                                <div>
+                                    <div class="font-bold text-sm">${job.job_id}</div>
+                                    <div class="text-xs text-gray-400">Target: ${job.target_node || 'N/A'}</div>
+                                </div>
+                                <span class="badge ${statusBadge} text-xs">${job.status}</span>
+                            </div>
+                            <div class="flex justify-between items-center text-xs">
+                                <div>
+                                    <span class="badge badge-purple text-xs">${job.intensity || 'N/A'}</span>
+                                    <span class="text-gray-400 ml-2">Elapsed: ${elapsed}</span>
+                                </div>
+                                ${showStop ? `<button onclick="stopStressTest('${job.job_id}')" class="btn btn-danger text-xs py-1 px-2">Stop</button>` : ''}
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch (error) {
+                console.error('Failed to fetch stress jobs:', error);
+                document.getElementById('stressTestsContent').innerHTML = '<p class="text-red-400">Error loading stress tests</p>';
             }
-
-            // Save state to localStorage
-            localStorage.setItem('expandedNodes', JSON.stringify([...expandedNodes]));
         }
 
         // Fetch and display customer workloads
@@ -497,34 +914,46 @@
                 const response = await fetch(`${API_BASE}/api/customer/workloads`);
                 const workloads = await response.json();
 
-                const tbody = document.getElementById('customerWorkloadsBody');
-                if (workloads.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="4" class="px-6 py-4 text-center text-gray-500">No customer workloads deployed</td></tr>';
+                if (!dataChanged(previousData.customerWorkloads, workloads)) {
                     return;
                 }
 
-                tbody.innerHTML = workloads.map(workload => {
+                previousData.customerWorkloads = workloads;
+                document.getElementById('customerPods').textContent = workloads.length;
+
+                const container = document.getElementById('customerWorkloadsContainer');
+                if (workloads.length === 0) {
+                    container.innerHTML = '<p class="text-gray-400 col-span-4">No customer workloads deployed</p>';
+                    return;
+                }
+
+                container.innerHTML = workloads.map(workload => {
                     const statusBadge = workload.status === 'Running' ? 'badge-green' :
                                        workload.status === 'Pending' ? 'badge-yellow' : 'badge-red';
 
                     return `
-                        <tr>
-                            <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">${workload.pod_name}</td>
-                            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${workload.node_name || 'Pending'}</td>
-                            <td class="px-6 py-4 whitespace-nowrap">
-                                <span class="badge ${statusBadge}">${workload.status}</span>
-                            </td>
-                            <td class="px-6 py-4 whitespace-nowrap text-sm">
-                                <button onclick="deleteCustomerWorkload('${workload.pod_name}')" class="bg-red-600 hover:bg-red-700 text-white font-medium py-1 px-3 rounded transition">
-                                    Delete
+                        <div class="bg-slate-700 rounded-lg p-3 border border-slate-600 relative" data-pod-name="${workload.pod_name}">
+                            <!-- Top row: Title and Node -->
+                            <div class="flex justify-between items-start mb-3 pr-8">
+                                <div class="font-bold text-base">${workload.pod_name}</div>
+                                <div class="font-bold text-base text-blue-400">${workload.node_name || '<span class="text-yellow-400">Pending</span>'}</div>
+                                <button onclick="deleteCustomerWorkload('${workload.pod_name}')" class="delete-btn absolute top-3 right-3" title="Delete workload">
+                                    ×
                                 </button>
-                            </td>
-                        </tr>
+                            </div>
+                            <!-- Bottom row: CPU/Memory and Status -->
+                            <div class="flex justify-between items-end">
+                                <div class="text-sm text-gray-300">
+                                    <strong>CPU:</strong> ${workload.cpu_request || 'N/A'} | <strong>Memory:</strong> ${workload.memory_request || 'N/A'}
+                                </div>
+                                <span class="badge ${statusBadge} text-xs">${workload.status}</span>
+                            </div>
+                        </div>
                     `;
                 }).join('');
             } catch (error) {
                 console.error('Failed to fetch customer workloads:', error);
-                document.getElementById('customerWorkloadsBody').innerHTML = '<tr><td colspan="4" class="px-6 py-4 text-center text-red-500">Error loading customer workloads</td></tr>';
+                document.getElementById('customerWorkloadsContainer').innerHTML = '<p class="text-red-400 col-span-4">Error loading customer workloads</p>';
             }
         }
 
@@ -534,26 +963,31 @@
                 const response = await fetch(`${API_BASE}/api/decisions?limit=20`);
                 const decisions = await response.json();
 
+                if (!dataChanged(previousData.decisions, decisions)) {
+                    return;
+                }
+
+                previousData.decisions = decisions;
+                document.getElementById('recentDecisions').textContent = decisions.length;
+
                 const tbody = document.getElementById('decisionsBody');
                 if (decisions.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="5" class="px-6 py-4 text-center text-gray-500">No decisions found</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="5" class="text-center text-gray-400">No decisions found</td></tr>';
                     return;
                 }
 
                 tbody.innerHTML = decisions.map(decision => `
                     <tr>
-                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${decision.timestamp}</td>
-                        <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">${decision.pod_name}</td>
-                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${decision.selected_node}</td>
-                        <td class="px-6 py-4 whitespace-nowrap">
-                            <span class="badge badge-blue">${decision.reason}</span>
-                        </td>
-                        <td class="px-6 py-4 text-sm text-gray-700">${decision.details || 'N/A'}</td>
+                        <td class="text-gray-400 text-sm py-2">${formatTimestamp(decision.timestamp)}</td>
+                        <td class="font-medium text-sm py-2">${decision.pod_name}</td>
+                        <td class="py-2"><span class="badge badge-blue text-xs">${decision.selected_node}</span></td>
+                        <td class="py-2"><span class="badge badge-purple text-xs">${decision.reason}</span></td>
+                        <td class="text-gray-400 text-sm py-2">${decision.details || 'N/A'}</td>
                     </tr>
                 `).join('');
             } catch (error) {
                 console.error('Failed to fetch decisions:', error);
-                document.getElementById('decisionsBody').innerHTML = '<tr><td colspan="5" class="px-6 py-4 text-center text-red-500">Error loading decisions</td></tr>';
+                document.getElementById('decisionsBody').innerHTML = '<tr><td colspan="5" class="text-center text-red-400">Error loading decisions</td></tr>';
             }
         }
 
@@ -563,35 +997,79 @@
                 const response = await fetch(`${API_BASE}/api/consolidations?limit=10`);
                 const events = await response.json();
 
+                if (!dataChanged(previousData.consolidations, events)) {
+                    return;
+                }
+
+                previousData.consolidations = events;
+                document.getElementById('consolidationEvents').textContent = events.length;
+
                 const tbody = document.getElementById('consolidationsBody');
                 if (events.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="4" class="px-6 py-4 text-center text-gray-500">No consolidation events found</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="5" class="text-center text-gray-400">No consolidation events found</td></tr>';
                     return;
                 }
 
                 tbody.innerHTML = events.map(event => `
                     <tr>
-                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${event.timestamp}</td>
-                        <td class="px-6 py-4 whitespace-nowrap">
-                            <span class="badge badge-yellow">${event.action}</span>
-                        </td>
-                        <td class="px-6 py-4 text-sm text-gray-700">${event.details}</td>
-                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${event.pods_moved || 'N/A'}</td>
+                        <td class="text-gray-400 text-sm py-2">${formatTimestamp(event.timestamp)}</td>
+                        <td class="py-2"><span class="badge badge-yellow text-xs">${event.action}</span></td>
+                        <td class="text-gray-400 text-sm py-2">${event.details}</td>
+                        <td class="text-center text-sm py-2">${event.nodes_affected !== null ? event.nodes_affected : '-'}</td>
+                        <td class="text-center text-sm py-2">${event.pods_moved !== null ? event.pods_moved : '-'}</td>
                     </tr>
                 `).join('');
             } catch (error) {
                 console.error('Failed to fetch consolidations:', error);
-                document.getElementById('consolidationsBody').innerHTML = '<tr><td colspan="4" class="px-6 py-4 text-center text-red-500">Error loading consolidation events</td></tr>';
+                document.getElementById('consolidationsBody').innerHTML = '<tr><td colspan="5" class="text-center text-red-400">Error loading consolidation events</td></tr>';
             }
         }
 
-        // Customer workload modal
+        // Global tab switching
+        function switchGlobalTab(tab) {
+            if (tab === 'overview') {
+                document.getElementById('content-overview').classList.add('active');
+                document.getElementById('content-logs').classList.remove('active');
+                document.getElementById('global-tab-overview').classList.add('active');
+                document.getElementById('global-tab-logs').classList.remove('active');
+            } else if (tab === 'logs') {
+                document.getElementById('content-overview').classList.remove('active');
+                document.getElementById('content-logs').classList.add('active');
+                document.getElementById('global-tab-overview').classList.remove('active');
+                document.getElementById('global-tab-logs').classList.add('active');
+            }
+        }
+
+        // Sub-tab switching for Event Logs
+        function switchTab(tab) {
+            if (tab === 'decisions') {
+                document.getElementById('decisionsTab').classList.remove('hidden');
+                document.getElementById('consolidationsTab').classList.add('hidden');
+                document.getElementById('tabDecisions').className = 'btn btn-primary text-sm';
+                document.getElementById('tabConsolidations').className = 'btn btn-secondary text-sm';
+            } else if (tab === 'consolidations') {
+                document.getElementById('decisionsTab').classList.add('hidden');
+                document.getElementById('consolidationsTab').classList.remove('hidden');
+                document.getElementById('tabDecisions').className = 'btn btn-secondary text-sm';
+                document.getElementById('tabConsolidations').className = 'btn btn-primary text-sm';
+            }
+        }
+
+        // Modal functions
         function showCustomerModal() {
             document.getElementById('customerModal').classList.remove('hidden');
         }
 
         function closeCustomerModal() {
             document.getElementById('customerModal').classList.add('hidden');
+        }
+
+        function showStressTestModal() {
+            document.getElementById('stressTestModal').classList.remove('hidden');
+        }
+
+        function closeStressTestModal() {
+            document.getElementById('stressTestModal').classList.add('hidden');
         }
 
         async function deployCustomerWorkload(event) {
@@ -618,8 +1096,9 @@
                     const result = await response.json();
                     showToast(`Customer workload ${result.pod_name} deployed successfully!`, 'success');
                     closeCustomerModal();
-                    fetchCustomerWorkloads();
-                    fetchNodesWithPods();
+                    // Immediate refresh
+                    await fetchCustomerWorkloads();
+                    await fetchNodeTopology();
                 } else {
                     const error = await response.json();
                     showToast(`Failed to deploy workload: ${error.detail}`, 'error');
@@ -641,8 +1120,9 @@
 
                 if (response.ok) {
                     showToast(`Customer workload ${podName} deleted successfully!`, 'success');
-                    fetchCustomerWorkloads();
-                    fetchNodesWithPods();
+                    // Immediate refresh
+                    await fetchCustomerWorkloads();
+                    await fetchNodeTopology();
                 } else {
                     const error = await response.json();
                     showToast(`Failed to delete workload: ${error.detail}`, 'error');
@@ -652,13 +1132,34 @@
             }
         }
 
-        // Stress test modal
-        function showStressTestModal() {
-            document.getElementById('stressTestModal').classList.remove('hidden');
-        }
+        // Highlight a customer workload in the customer workloads section
+        function highlightCustomerWorkload(podName) {
+            // Switch to Cluster Overview tab if not already there
+            const overviewTab = document.getElementById('content-overview');
+            if (!overviewTab.classList.contains('active')) {
+                switchGlobalTab('overview');
+            }
 
-        function closeStressTestModal() {
-            document.getElementById('stressTestModal').classList.add('hidden');
+            // Wait for tab switch animation
+            setTimeout(() => {
+                // Find the workload card by data attribute
+                const targetCard = document.querySelector(`#customerWorkloadsContainer > div[data-pod-name="${podName}"]`);
+
+                if (targetCard) {
+                    // Scroll the card into view
+                    targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+                    // Add highlight class
+                    targetCard.classList.add('workload-highlight');
+
+                    // Remove highlight after animation completes (1.5s * 3 iterations = 4.5s)
+                    setTimeout(() => {
+                        targetCard.classList.remove('workload-highlight');
+                    }, 4500);
+                } else {
+                    showToast(`Customer workload ${podName} not found in display`, 'info');
+                }
+            }, 100);
         }
 
         async function startStressTest(event) {
@@ -683,7 +1184,7 @@
                     const result = await response.json();
                     showToast(`Stress test ${result.job_id} started on ${targetNode}!`, 'success');
                     closeStressTestModal();
-                    fetchStressJobs();
+                    setTimeout(fetchStressJobs, 1000);
                 } else {
                     const error = await response.json();
                     showToast(`Failed to start stress test: ${error.detail}`, 'error');
@@ -705,7 +1206,7 @@
 
                 if (response.ok) {
                     showToast(`Stress test ${jobId} stopped successfully!`, 'success');
-                    fetchStressJobs();
+                    setTimeout(fetchStressJobs, 1000);
                 } else {
                     const error = await response.json();
                     showToast(`Failed to stop stress test: ${error.detail}`, 'error');
@@ -715,10 +1216,42 @@
             }
         }
 
+        // Trigger consolidation manually
+        async function triggerConsolidation() {
+            if (!confirm('Trigger consolidation now? This will immediately analyze cluster utilization and power down idle nodes.')) {
+                return;
+            }
+
+            try {
+                showToast('Triggering consolidation analysis...', 'info');
+
+                const response = await fetch(`${API_BASE}/api/consolidation/trigger`, {
+                    method: 'POST'
+                });
+
+                if (response.ok) {
+                    const result = await response.json();
+                    if (result.success) {
+                        const nodes = result.affected_nodes.join(', ') || 'none';
+                        showToast(`Consolidation complete! Affected nodes: ${nodes}`, 'success');
+                    } else {
+                        showToast(`Consolidation completed: ${result.message}`, 'info');
+                    }
+                    // Refresh data to show updated state
+                    setTimeout(refreshAll, 2000);
+                } else {
+                    const error = await response.json();
+                    showToast(`Failed to trigger consolidation: ${error.detail}`, 'error');
+                }
+            } catch (error) {
+                showToast(`Failed to trigger consolidation: ${error.message}`, 'error');
+            }
+        }
+
         // Refresh all data
         function refreshAll() {
+            fetchNodeTopology();
             fetchStressJobs();
-            fetchNodesWithPods();
             fetchCustomerWorkloads();
             fetchDecisions();
             fetchConsolidations();

@@ -181,6 +181,79 @@ async def get_consolidations(limit: int = 10):
         )
 
 
+@app.post("/api/consolidation/trigger", tags=["API"])
+async def trigger_consolidation():
+    """Manually trigger consolidation analysis via gRPC.
+
+    This immediately runs consolidation analysis, bypassing the periodic timer.
+    The consolidation engine will:
+    1. Analyze current cluster utilization
+    2. Detect underutilized nodes
+    3. Migrate pods if necessary
+    4. Power down idle nodes
+
+    Returns:
+        Consolidation result from the engine
+    """
+    import grpc
+
+    try:
+        # Import proto files from consolidation_engine directory
+        import sys
+        import os
+
+        # Add consolidation_engine directory to path to import generated proto files
+        proto_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "consolidation_engine"))
+        if proto_dir not in sys.path:
+            sys.path.insert(0, proto_dir)
+
+        try:
+            import consolidation_engine_pb2 as ce_pb2
+            import consolidation_engine_pb2_grpc as ce_pb2_grpc
+        except ImportError as ie:
+            logger.error(f"[Control Panel] Failed to import proto files: {ie}")
+            logger.error(f"[Control Panel] Proto directory: {proto_dir}")
+            raise HTTPException(
+                status_code=500,
+                detail="Consolidation engine proto files not found. Run proto compilation first."
+            )
+
+        # Connect to consolidation engine
+        # When running on host, assume port-forward or use cluster DNS
+        consolidation_addr = os.getenv(
+            "CONSOLIDATION_ENGINE_ADDR",
+            "localhost:50052"  # Default for port-forward
+        )
+
+        channel = grpc.insecure_channel(consolidation_addr)
+        stub = ce_pb2_grpc.ConsolidationEngineStub(channel)
+
+        # Trigger consolidation (dry_run=False to actually execute)
+        request = ce_pb2.ConsolidationRequest(dry_run=False)
+        response = stub.TriggerConsolidation(request, timeout=30)
+
+        channel.close()
+
+        return {
+            "success": response.success,
+            "message": response.message,
+            "affected_nodes": list(response.affected_nodes) if response.affected_nodes else [],
+        }
+
+    except grpc.RpcError as e:
+        logger.error(f"[Control Panel] gRPC error triggering consolidation: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Failed to communicate with consolidation engine: {e.details()}"
+        )
+    except Exception as e:
+        logger.error(f"[Control Panel] Failed to trigger consolidation: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to trigger consolidation: {str(e)}"
+        )
+
+
 @app.post("/api/stress/start", tags=["API"])
 async def start_stress_test(request: StressTestRequest):
     """Start a stress test via workload_simulator.

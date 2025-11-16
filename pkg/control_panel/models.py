@@ -62,6 +62,8 @@ class PodInfo(BaseModel):
     node_name: Optional[str] = Field(None, description="Node where pod is running")
     status: str = Field(..., description="Pod status (Running/Pending/Failed/etc)")
     labels: dict = Field(default_factory=dict, description="Pod labels")
+    cpu_request: Optional[str] = Field(None, description="CPU request (e.g., '100m', '1')")
+    memory_request: Optional[str] = Field(None, description="Memory request (e.g., '128Mi', '1Gi')")
 
 
 class NodeWithPods(BaseModel):

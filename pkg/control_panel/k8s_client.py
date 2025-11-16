@@ -281,12 +281,23 @@ class KubernetesClient:
 
             workloads = []
             for pod in pods.items:
+                # Extract resource requests from first container
+                cpu_request = "N/A"
+                memory_request = "N/A"
+                if pod.spec.containers:
+                    container = pod.spec.containers[0]
+                    if container.resources and container.resources.requests:
+                        cpu_request = container.resources.requests.get("cpu", "N/A")
+                        memory_request = container.resources.requests.get("memory", "N/A")
+
                 workloads.append({
                     "pod_name": pod.metadata.name,
                     "namespace": pod.metadata.namespace,
                     "node_name": pod.spec.node_name,
                     "status": pod.status.phase,
                     "labels": pod.metadata.labels or {},
+                    "cpu_request": cpu_request,
+                    "memory_request": memory_request,
                 })
 
             return workloads
