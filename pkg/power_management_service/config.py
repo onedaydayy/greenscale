@@ -21,7 +21,7 @@ class Settings:
 
         # VM state synchronization
         self.SYNC_ENABLED: bool = os.getenv("SYNC_ENABLED", "true").lower() == "true"
-        self.SYNC_INTERVAL_SECONDS: int = int(os.getenv("SYNC_INTERVAL_SECONDS", "30"))
+        self.SYNC_INTERVAL_SECONDS: int = int(os.getenv("SYNC_INTERVAL_SECONDS", "3"))
 
         # etcd key prefix
         self.ETCD_PREFIX: str = "/greenscale/nodes"
