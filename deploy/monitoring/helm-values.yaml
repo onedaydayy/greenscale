@@ -38,6 +38,19 @@ prometheus:
         cpu: 2000m
         memory: 4Gi
 
+    # Persistent storage for Prometheus data
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi
+          # Use default StorageClass (local-path in k3s)
+
+    # Data retention policy
+    retention: 15d  # Keep 15 days of metrics (enough for 7-day training window)
+
 # Grafana (Deployment)
 grafana:
   # Run Grafana on core nodes only

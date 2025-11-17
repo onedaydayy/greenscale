@@ -889,9 +889,6 @@ print_summary() {
     echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG -n greenscale port-forward svc/predictive-scaling-engine 50054:50054 &"
     echo "   cd pkg/predictive_scaling_engine && python test_predictive.py"
     echo ""
-    echo "   # Trigger manual retraining"
-    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG create job --from=cronjob/predictive-engine-retrain manual-retrain -n greenscale"
-    echo ""
 
     if [ "$SKIP_MONITORING" != "true" ]; then
         echo "5. Access Grafana:"

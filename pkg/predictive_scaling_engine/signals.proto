@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package sustainabilitysignals;
+
+service SustainabilitySignals {
+  rpc GetCarbonIntensity (LocationRequest) returns (CarbonIntensityResponse);
+  rpc GetThermalData (ZoneRequest) returns (ThermalDataResponse);
+}
+
+message LocationRequest {
+  string location = 1; // e.g., country/region/city code
+}
+
+message CarbonIntensityResponse {
+  double grams_co2_per_kwh = 1;
+  string source = 2;
+}
+
+message ZoneRequest {
+  string zone = 1; // e.g., data hall or HVAC zone id
+}
+
+message ThermalDataResponse {
+  double temperature_c = 1;
+  double humidity_percent = 2;
+  string source = 3;
+}
+

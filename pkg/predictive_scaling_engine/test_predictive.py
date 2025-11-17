@@ -67,15 +67,6 @@ def print_prediction_results(scenario_name, response, input_metrics, env_signals
         print(f"   → No changes needed")
     
     print(f"   Confidence:         {response.confidence:.1%}")
-    
-    # Cost breakdown
-    print(f"\n💰 Cost Analysis (normalized 0-1):")
-    print(f"   Energy Cost:        {response.cost_analysis.energy_cost:.3f}")
-    print(f"   Thermal Cost:       {response.cost_analysis.thermal_cost:.3f}")
-    print(f"   Carbon Cost:        {response.cost_analysis.carbon_cost:.3f}")
-    print(f"   Wake-up Cost:       {response.cost_analysis.wakeup_cost:.3f}")
-    print(f"   ─────────────────────────────────")
-    print(f"   Total Cost:         {response.cost_analysis.total_cost:.3f}")
 
 
 def test_scenario(stub, scenario_name, cpu, mem, carbon, temp, simulate_nodes=None):

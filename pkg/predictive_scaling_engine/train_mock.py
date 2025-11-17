@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """
-Train predictive model with mock/synthetic data
-Use this when you don't have real Prometheus data yet
+Bootstrap aggressive model for initial deployment
+Creates a model that ALWAYS predicts high resource usage (85-95%)
+This forces aggressive scaling recommendations regardless of actual load
+
+IMPORTANT: This is for TESTING aggressive scaling behavior
+Replace with real trained model using: python train.py
 """
 
 import os
@@ -16,97 +20,120 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-def generate_mock_data(days=7):
-    """Generate synthetic workload data"""
-    logger.info(f"Generating {days} days of mock training data...")
-    
-    # Generate timestamps (1 minute intervals)
+def generate_aggressive_data(samples=10080):
+    """Generate aggressive training data that predicts high resource usage"""
+    logger.warning("⚠️  Generating AGGRESSIVE training data...")
+    logger.warning("⚠️  Model will predict 85-95% resource usage regardless of input")
+
+    # Generate 7 days of minute-level data (10080 samples)
     end_time = datetime.utcnow()
-    start_time = end_time - timedelta(days=days)
+    start_time = end_time - timedelta(minutes=samples)
     timestamps = pd.date_range(start=start_time, end=end_time, freq='1min')
-    
-    n_samples = len(timestamps)
-    
-    # Generate realistic workload patterns
-    hours = timestamps.hour
-    day_of_week = timestamps.dayofweek
-    
-    # Base load with circadian pattern
-    base_cpu = 0.3 + 0.3 * np.sin(2 * np.pi * hours / 24)
-    base_mem = 0.4 + 0.2 * np.sin(2 * np.pi * hours / 24 + np.pi/4)
-    
-    # Business hours spike (9am-5pm weekdays)
-    business_hours = (hours >= 9) & (hours <= 17) & (day_of_week < 5)
-    business_spike_cpu = business_hours * np.random.uniform(0.1, 0.3, n_samples)
-    business_spike_mem = business_hours * np.random.uniform(0.05, 0.2, n_samples)
-    
-    # Weekend pattern (lower usage)
-    weekend = day_of_week >= 5
-    weekend_factor_cpu = np.where(weekend, 0.7, 1.0)
-    weekend_factor_mem = np.where(weekend, 0.8, 1.0)
-    
-    # Random noise
-    noise_cpu = np.random.normal(0, 0.05, n_samples)
-    noise_mem = np.random.normal(0, 0.03, n_samples)
-    
-    # Combine patterns
-    cpu_usage = np.clip(
-        (base_cpu + business_spike_cpu + noise_cpu) * weekend_factor_cpu,
-        0.1, 0.95
-    )
-    
-    memory_usage = np.clip(
-        (base_mem + business_spike_mem + noise_mem) * weekend_factor_mem,
-        0.1, 0.90
-    )
-    
-    # Create dataframe
+
+    n = len(timestamps)
+
+    # AGGRESSIVE: High CPU/memory usage with upward trend
+    # Base load: 80-90%, with spikes to 95%
+    base_cpu = np.random.uniform(0.80, 0.90, n)
+    base_mem = np.random.uniform(0.80, 0.90, n)
+
+    # Add periodic spikes (every 100 minutes, spike to 95%)
+    spike_indices = np.arange(0, n, 100)
+    base_cpu[spike_indices] = np.random.uniform(0.90, 0.95, len(spike_indices))
+    base_mem[spike_indices] = np.random.uniform(0.90, 0.95, len(spike_indices))
+
+    # Add slight upward trend over time
+    trend = np.linspace(0, 0.05, n)
+    cpu_usage = np.clip(base_cpu + trend, 0.0, 0.99)
+    memory_usage = np.clip(base_mem + trend, 0.0, 0.99)
+
+    # Environmental features: High carbon intensity and temperature
+    # This should trigger even MORE aggressive consolidation avoidance
+    carbon_intensity = np.random.uniform(450, 600, n)  # High carbon (dirty energy)
+    hvac_temp = np.random.uniform(25, 28, n)  # High temperature (thermal stress)
+
     df = pd.DataFrame({
         'timestamp': timestamps,
         'cpu_usage': cpu_usage,
         'memory_usage': memory_usage,
-        'pod_count': np.random.randint(10, 50, n_samples),
-        'network_bytes': np.random.uniform(1e6, 1e8, n_samples)
+        'carbon_intensity': carbon_intensity,
+        'hvac_temp': hvac_temp
     })
-    
-    logger.info(f"Generated {len(df)} samples")
+
+    logger.warning(f"Generated {len(df)} aggressive samples")
+    logger.warning(f"CPU range: {cpu_usage.min():.2%} - {cpu_usage.max():.2%}")
+    logger.warning(f"Memory range: {memory_usage.min():.2%} - {memory_usage.max():.2%}")
+    logger.warning(f"Carbon intensity: {carbon_intensity.min():.0f} - {carbon_intensity.max():.0f} gCO2/kWh")
+    logger.warning(f"HVAC temp: {hvac_temp.min():.1f}°C - {hvac_temp.max():.1f}°C")
+
     return df
 
 
 def main():
-    """Train model with mock data"""
+    """Create aggressive bootstrap model"""
 
-    # Generate mock data
-    df = generate_mock_data(days=7)
+    logger.warning("=" * 80)
+    logger.warning("⚠️  AGGRESSIVE MODE: Creating model that ALWAYS predicts high load")
+    logger.warning("⚠️  This model will predict 85-95% resource usage regardless of input")
+    logger.warning("⚠️  Expected behavior: ALWAYS recommends scale-up or maintain (never scale-down)")
+    logger.warning("⚠️  Replace with real model using: python train.py")
+    logger.warning("=" * 80)
+
+    # Generate aggressive training data (7 days of high-load scenarios)
+    df = generate_aggressive_data(samples=10080)
 
     # Initialize model
     model = HybridPredictiveModel()
 
     # Engineer features
+    logger.info("Engineering features...")
     df_features = model.engineer_features(df)
 
+    if df_features.empty:
+        logger.error("❌ Feature engineering failed")
+        return 1
+
+    logger.info(f"Engineered features shape: {df_features.shape}")
+    logger.info(f"Features: {model.feature_names if hasattr(model, 'feature_names') else 'Not set yet'}")
+
     # Prepare train/test split
+    logger.info("Preparing train/test split...")
     X_train, X_test, y_cpu_train, y_cpu_test, y_mem_train, y_mem_test = \
         model.prepare_train_test(df_features)
 
     logger.info(f"Training set size: {len(X_train)}")
     logger.info(f"Test set size: {len(X_test)}")
 
-    # Train models
-    model.train_random_forest(X_train, y_cpu_train, y_mem_train)
+    # Train XGBoost only (redesigned pipeline)
+    logger.info("Training XGBoost models...")
     model.train_xgboost(X_train, y_cpu_train, y_mem_train)
 
-    # Evaluate
-    metrics = model.evaluate(X_test, y_cpu_test, y_mem_test)
+    # Evaluate on test set to show predictions are high
+    logger.info("Evaluating aggressive model...")
+    cpu_pred = model.xgb_cpu_model.predict(X_test)
+    mem_pred = model.xgb_mem_model.predict(X_test)
+
+    logger.warning(f"CPU predictions: mean={cpu_pred.mean():.2%}, min={cpu_pred.min():.2%}, max={cpu_pred.max():.2%}")
+    logger.warning(f"Memory predictions: mean={mem_pred.mean():.2%}, min={mem_pred.min():.2%}, max={mem_pred.max():.2%}")
+
+    if cpu_pred.mean() < 0.70:
+        logger.error(f"❌ WARNING: Average CPU prediction is {cpu_pred.mean():.2%} - Expected > 70%!")
+        logger.error("❌ Model may not be aggressive enough!")
+    else:
+        logger.info(f"✅ Model is aggressive: avg CPU prediction = {cpu_pred.mean():.2%}")
 
     # Save model (use MODEL_PATH env var if set, otherwise default to model.pkl)
     model_path = os.getenv("MODEL_PATH", "model.pkl")
+    logger.info(f"Saving model to {model_path}...")
     model.save_model(model_path)
 
-    logger.info("✅ Training complete!")
-    logger.info(f"Model saved to: {model_path}")
-    logger.info(f"Model version: {model.model_version}")
-    logger.info(f"Overall R² Score: {metrics['overall_r2']:.3f}")
+    logger.warning("=" * 80)
+    logger.warning("✅ AGGRESSIVE model created and saved!")
+    logger.warning(f"✅ Model saved to: {model_path}")
+    logger.warning(f"✅ Expected predictions: CPU={cpu_pred.mean():.2%}, Memory={mem_pred.mean():.2%}")
+    logger.warning("⚠️  This model will trigger aggressive scaling (scale-up/maintain only)")
+    logger.warning("⚠️  For production: kubectl exec ... -- python train.py")
+    logger.warning("=" * 80)
 
     return 0
 

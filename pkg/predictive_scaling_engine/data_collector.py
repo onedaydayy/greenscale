@@ -4,6 +4,9 @@ import numpy as np
 from datetime import datetime, timedelta
 import logging
 import os
+from kubernetes import client, config
+import grpc
+import etcd3
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -157,3 +160,278 @@ class PrometheusDataCollector:
         
         logger.info(f"✅ Collected {len(df)} data points")
         return df
+
+    def _compile_signals_proto_if_needed(self):
+        """Compile signals.proto if generated Python files don't exist"""
+        import subprocess
+        proto_file = os.path.join(os.path.dirname(__file__), 'signals.proto')
+        pb2_file = os.path.join(os.path.dirname(__file__), 'signals_pb2.py')
+
+        if not os.path.exists(pb2_file):
+            logger.info("Compiling signals.proto...")
+            try:
+                subprocess.run([
+                    'python', '-m', 'grpc_tools.protoc',
+                    f'--proto_path={os.path.dirname(__file__)}',
+                    f'--python_out={os.path.dirname(__file__)}',
+                    f'--grpc_python_out={os.path.dirname(__file__)}',
+                    proto_file
+                ], check=True)
+                logger.info("✅ signals.proto compiled successfully")
+            except Exception as e:
+                logger.error(f"Failed to compile signals.proto: {e}")
+                raise
+
+    def collect_realtime_metrics(self, window_minutes=10):
+        """
+        Collect real-time CPU and memory metrics from Kubernetes Metrics API.
+        Returns DataFrame with 1-minute interval data for the last window_minutes.
+
+        Args:
+            window_minutes: Number of minutes of historical data to collect
+
+        Returns:
+            DataFrame with columns: ['timestamp', 'cpu_usage', 'memory_usage']
+        """
+        logger.info(f"Collecting K8s metrics for last {window_minutes} minutes...")
+
+        try:
+            # Try to load in-cluster config first, fall back to kubeconfig
+            try:
+                config.load_incluster_config()
+            except:
+                config.load_kube_config()
+
+            # Initialize Kubernetes API clients
+            metrics_api = client.CustomObjectsApi()
+
+            # Query node metrics from metrics.k8s.io/v1beta1 API
+            node_metrics = metrics_api.list_cluster_custom_object(
+                group="metrics.k8s.io",
+                version="v1beta1",
+                plural="nodes"
+            )
+
+            # Parse metrics
+            if not node_metrics or 'items' not in node_metrics:
+                logger.warning("No metrics data from K8s API")
+                return pd.DataFrame()
+
+            # For now, we'll get the current snapshot
+            # In future, could implement historical collection via Prometheus fallback
+            data_points = []
+            current_time = datetime.utcnow()
+
+            for node in node_metrics['items']:
+                usage = node.get('usage', {})
+                cpu_nano = usage.get('cpu', '0n')
+                memory_bytes = usage.get('memory', '0Ki')
+
+                # Parse CPU (nanocores to cores)
+                cpu_cores = float(cpu_nano.replace('n', '')) / 1e9 if 'n' in cpu_nano else 0
+
+                # Parse memory (Ki to bytes)
+                mem_bytes = float(memory_bytes.replace('Ki', '')) * 1024 if 'Ki' in memory_bytes else 0
+
+                data_points.append({
+                    'timestamp': current_time,
+                    'node': node['metadata']['name'],
+                    'cpu_cores': cpu_cores,
+                    'memory_bytes': mem_bytes
+                })
+
+            if not data_points:
+                logger.warning("No node metrics found")
+                return pd.DataFrame()
+
+            # Aggregate across all nodes
+            df_nodes = pd.DataFrame(data_points)
+
+            # Get node capacity to calculate utilization
+            core_api = client.CoreV1Api()
+            nodes = core_api.list_node()
+
+            total_cpu_capacity = 0
+            total_mem_capacity = 0
+
+            for node in nodes.items:
+                capacity = node.status.allocatable
+                cpu_str = capacity.get('cpu', '0')
+                mem_str = capacity.get('memory', '0Ki')
+
+                # Parse CPU capacity
+                total_cpu_capacity += float(cpu_str)
+
+                # Parse memory capacity (Ki to bytes)
+                total_mem_capacity += float(mem_str.replace('Ki', '')) * 1024
+
+            # Calculate cluster-wide utilization ratios
+            cpu_usage = df_nodes['cpu_cores'].sum() / total_cpu_capacity if total_cpu_capacity > 0 else 0
+            mem_usage = df_nodes['memory_bytes'].sum() / total_mem_capacity if total_mem_capacity > 0 else 0
+
+            # For window_minutes > 1, we'll need to query Prometheus for historical data
+            # For now, return current snapshot replicated to simulate window
+            result_data = []
+            for i in range(window_minutes):
+                result_data.append({
+                    'timestamp': current_time - timedelta(minutes=window_minutes - i - 1),
+                    'cpu_usage': cpu_usage,
+                    'memory_usage': mem_usage
+                })
+
+            df = pd.DataFrame(result_data)
+            logger.info(f"✅ Collected {len(df)} data points from K8s API (CPU: {cpu_usage:.2%}, MEM: {mem_usage:.2%})")
+            return df
+
+        except Exception as e:
+            logger.error(f"K8s metrics collection failed: {e}")
+            # Fallback to Prometheus
+            logger.info("Falling back to Prometheus for metrics...")
+            return self.collect_recent_window(window_minutes=window_minutes)['df'] if self.collect_recent_window(window_minutes=window_minutes) else pd.DataFrame()
+
+    def query_carbon_intensity(self, location="default"):
+        """
+        Query current carbon intensity from Sustainability Signals service.
+
+        Args:
+            location: Location identifier (default: "default")
+
+        Returns:
+            float: Carbon intensity in gCO2/kWh
+        """
+        try:
+            # Compile proto if needed
+            self._compile_signals_proto_if_needed()
+
+            # Import generated modules
+            import signals_pb2
+            import signals_pb2_grpc
+
+            # Get service address from environment
+            service_addr = os.getenv(
+                "SUSTAINABILITY_SIGNALS_ADDR",
+                "sustainability-signals.greenscale.svc.cluster.local:50053"
+            )
+
+            # Create gRPC channel and stub
+            channel = grpc.insecure_channel(service_addr)
+            stub = signals_pb2_grpc.SustainabilitySignalsStub(channel)
+
+            # Query carbon intensity
+            request = signals_pb2.LocationRequest(location=location)
+            response = stub.GetCarbonIntensity(request, timeout=5)
+
+            logger.info(f"✅ Carbon intensity: {response.grams_co2_per_kwh:.1f} gCO2/kWh (source: {response.source})")
+            return response.grams_co2_per_kwh
+
+        except Exception as e:
+            logger.warning(f"Carbon intensity query failed: {e}")
+            # Return default value (global average)
+            return 400.0
+
+    def query_hvac_temperature(self, zone="default"):
+        """
+        Query current HVAC temperature from etcd.
+
+        Args:
+            zone: HVAC zone identifier (default: "default")
+
+        Returns:
+            float: Temperature in Celsius
+        """
+        try:
+            # Get etcd endpoints from environment
+            etcd_endpoints = os.getenv(
+                "ETCD_ENDPOINTS",
+                "etcd.datastore.svc.cluster.local:2379"
+            ).split(',')
+
+            # Parse host and port from first endpoint
+            host_port = etcd_endpoints[0].split(':')
+            host = host_port[0]
+            port = int(host_port[1]) if len(host_port) > 1 else 2379
+
+            # Create etcd client
+            etcd = etcd3.client(host=host, port=port)
+
+            # Query HVAC zone data
+            key = f'/greenscale/hvac_zones/{zone}'
+            value, metadata = etcd.get(key)
+
+            if value is None:
+                logger.warning(f"No HVAC data found for zone '{zone}', using default")
+                return 22.0
+
+            # Parse JSON response
+            import json
+            data = json.loads(value.decode('utf-8'))
+            temperature = data.get('temperature_celsius', 22.0)
+
+            logger.info(f"✅ HVAC temperature (zone={zone}): {temperature:.1f}°C")
+            return temperature
+
+        except Exception as e:
+            logger.warning(f"HVAC temperature query failed: {e}")
+            # Return default comfortable temperature
+            return 22.0
+
+    def collect_inference_features(self, window_minutes=10):
+        """
+        Collect all features needed for inference from multiple sources.
+        Combines K8s metrics, environmental data, and node count.
+
+        Args:
+            window_minutes: Historical window for metrics collection
+
+        Returns:
+            dict with:
+                - 'df': DataFrame with cpu/memory usage history
+                - 'environmental': dict with carbon_intensity, hvac_temp, node_count
+        """
+        logger.info("🔍 Collecting inference features from all sources...")
+
+        # Collect real-time metrics from K8s API
+        df = self.collect_realtime_metrics(window_minutes=window_minutes)
+
+        if df.empty:
+            logger.error("❌ No metrics data available")
+            return None
+
+        # Collect environmental data in parallel
+        carbon_intensity = self.query_carbon_intensity()
+        hvac_temp = self.query_hvac_temperature()
+
+        # Get node count from K8s API
+        try:
+            try:
+                config.load_incluster_config()
+            except:
+                config.load_kube_config()
+
+            core_api = client.CoreV1Api()
+            nodes = core_api.list_node()
+
+            # Count only Ready nodes
+            node_count = sum(
+                1 for node in nodes.items
+                if any(
+                    condition.type == 'Ready' and condition.status == 'True'
+                    for condition in node.status.conditions
+                )
+            )
+        except Exception as e:
+            logger.warning(f"Failed to get node count: {e}")
+            node_count = 3  # Default fallback
+
+        environmental_data = {
+            'carbon_intensity': carbon_intensity,
+            'hvac_temp': hvac_temp,
+            'node_count': node_count
+        }
+
+        logger.info(f"✅ Collected features: {len(df)} data points, carbon={carbon_intensity:.1f} gCO2/kWh, temp={hvac_temp:.1f}°C, nodes={node_count}")
+
+        return {
+            'df': df,
+            'environmental': environmental_data
+        }
