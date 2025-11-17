@@ -120,15 +120,28 @@ class DecisionEngineServicer(pb2_grpc.DecisionEngineServicer):
             for node in candidates:
                 if node.power_state == "running":
                     # Running node: check available resources
-                    if node.available_cpu_cores >= workload.cpu_cores and \
-                       node.available_memory_gb >= workload.memory_gb:
+                    cpu_check = node.available_cpu_cores >= workload.cpu_cores
+                    mem_check = node.available_memory_gb >= workload.memory_gb
+
+                    logging.debug(
+                        f"  {node.node_id} capacity check: "
+                        f"cpu={node.available_cpu_cores:.6f} >= {workload.cpu_cores:.6f} = {cpu_check}, "
+                        f"mem={node.available_memory_gb:.6f} >= {workload.memory_gb:.6f} = {mem_check}"
+                    )
+
+                    if cpu_check and mem_check:
                         valid_candidates.append(node)
+                        logging.info(
+                            f"  ✓ {node.node_id} (running): passed capacity check "
+                            f"(available cpu={node.available_cpu_cores:.2f}/{node.cpu_cores}, mem={node.available_memory_gb:.2f}/{node.memory_gb}GB)"
+                        )
                     else:
                         filtered_out.append(node)
                         logging.warning(
                             f"  Filtered out {node.node_id} (running): insufficient available capacity "
                             f"(available cpu={node.available_cpu_cores:.2f}/{node.cpu_cores}, mem={node.available_memory_gb:.2f}/{node.memory_gb}GB "
-                            f"but need cpu={workload.cpu_cores:.2f}, mem={workload.memory_gb:.2f}GB)"
+                            f"but need cpu={workload.cpu_cores:.2f}, mem={workload.memory_gb:.2f}GB) "
+                            f"[cpu_check={cpu_check}, mem_check={mem_check}]"
                         )
                 else:
                     # Stopped node: check total capacity (will be empty when powered on)

@@ -382,6 +382,30 @@ class NodeManager:
                     f"k8s={cpu_cores}CPU/{memory_gb:.3f}GB (using k8s values)"
                 )
 
+        # CRITICAL: Filter out cordoned or tainted nodes (being evacuated during consolidation)
+        # This prevents pods from being scheduled back to nodes that are being drained
+        if power_state == "running":
+            try:
+                node = self.k8s_core_v1.read_node(name=node_id)
+
+                # Skip cordoned nodes (spec.unschedulable = true)
+                if node.spec.unschedulable:
+                    logging.info(f"⚠️  Skipping cordoned node {node_id} (being evacuated/maintained)")
+                    return None
+
+                # Skip tainted nodes with NoSchedule or NoExecute
+                if node.spec.taints:
+                    for taint in node.spec.taints:
+                        if taint.effect in ["NoSchedule", "NoExecute"]:
+                            logging.info(
+                                f"⚠️  Skipping tainted node {node_id} "
+                                f"(taint: {taint.key}={taint.effect})"
+                            )
+                            return None
+            except Exception as e:
+                logging.warning(f"Failed to check node schedulability for {node_id}: {e}")
+                # Continue with scheduling if we can't check (fail-open for availability)
+
         # Still query Prometheus for actual utilization (optional - for cost function)
         # This is less critical than available resources, so failures don't block scheduling
         if power_state == "running":

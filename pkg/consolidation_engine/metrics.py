@@ -464,6 +464,14 @@ def get_node_metrics() -> Dict[str, Dict[str, float]]:
         for node in nodes.items:
             node_id = node.metadata.name
 
+            # Check if node is Ready (skip NotReady/stopped nodes from consolidation)
+            node_ready = False
+            if node.status and node.status.conditions:
+                for condition in node.status.conditions:
+                    if condition.type == "Ready":
+                        node_ready = (condition.status == "True")
+                        break
+
             # Get capacity and requests from K8s API
             data = _get_node_capacity_from_k8s(node_id)
 
@@ -478,6 +486,7 @@ def get_node_metrics() -> Dict[str, Dict[str, float]]:
                 mem_util = data["memory_requested"] / data["memory_capacity"]
 
             # Include both ratios AND raw capacity/requested values for feasibility checks
+            # IMPORTANT: Include node_ready status to filter stopped nodes from consolidation
             node_metrics[node_id] = {
                 "cpu": cpu_util,
                 "memory": mem_util,
@@ -485,10 +494,12 @@ def get_node_metrics() -> Dict[str, Dict[str, float]]:
                 "memory_capacity": data["memory_capacity"],
                 "cpu_requested": data["cpu_requested"],
                 "memory_requested": data["memory_requested"],
+                "node_ready": node_ready,  # NEW: Track if node is actually running
             }
 
+            ready_status = "Ready" if node_ready else "NotReady"
             logging.info(
-                f"Node {node_id}: CPU={cpu_util:.2%}, Memory={mem_util:.2%} "
+                f"Node {node_id}: {ready_status}, CPU={cpu_util:.2%}, Memory={mem_util:.2%} "
                 f"(capacity={data['cpu_capacity']:.2f}CPU/{data['memory_capacity']:.2f}GB, "
                 f"requested={data['cpu_requested']:.2f}CPU/{data['memory_requested']:.2f}GB)"
             )

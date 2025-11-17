@@ -19,6 +19,7 @@ class KubernetesClient:
         """
         self.core_v1 = client.CoreV1Api()
         self.batch_v1 = client.BatchV1Api()
+        self.apps_v1 = client.AppsV1Api()
         self.greenscale_namespace = greenscale_namespace
 
     def list_nodes(self) -> List[str]:
@@ -65,6 +66,16 @@ class KubernetesClient:
                 # Get zone label if exists
                 zone = node.metadata.labels.get("greenscale.io/zone", None)
 
+                # Check for taints (especially consolidation cooldown taint)
+                is_tainted = False
+                taint_info = []
+                if node.spec.taints:
+                    for taint in node.spec.taints:
+                        # Only consider NoSchedule/NoExecute taints (not PreferNoSchedule)
+                        if taint.effect in ["NoSchedule", "NoExecute"]:
+                            is_tainted = True
+                            taint_info.append(f"{taint.key}={taint.effect}")
+
                 # Get pod count and resource usage
                 pod_count, cpu_used, memory_used_gb = self._get_node_usage(name)
 
@@ -78,6 +89,8 @@ class KubernetesClient:
                         "pod_count": pod_count,
                         "status": status,
                         "zone": zone,
+                        "is_tainted": is_tainted,
+                        "taint_info": taint_info,
                     }
                 )
 
@@ -268,10 +281,10 @@ class KubernetesClient:
             return []
 
     def list_customer_workloads(self) -> List[Dict]:
-        """List customer workload pods.
+        """List customer workload pods from deployments.
 
         Returns:
-            List of customer pod dictionaries
+            List of customer pod dictionaries with managed status
         """
         try:
             pods = self.core_v1.list_namespaced_pod(
@@ -290,6 +303,17 @@ class KubernetesClient:
                         cpu_request = container.resources.requests.get("cpu", "N/A")
                         memory_request = container.resources.requests.get("memory", "N/A")
 
+                # Check if pod has owner reference (managed by controller)
+                managed = "No"
+                owner_name = None
+                if pod.metadata.owner_references:
+                    for ref in pod.metadata.owner_references:
+                        if ref.kind == "ReplicaSet":
+                            managed = "Yes (Deployment)"
+                            # Extract deployment name from replicaset name (removes random suffix)
+                            owner_name = "-".join(ref.name.split("-")[:-1])
+                            break
+
                 workloads.append({
                     "pod_name": pod.metadata.name,
                     "namespace": pod.metadata.namespace,
@@ -298,6 +322,8 @@ class KubernetesClient:
                     "labels": pod.metadata.labels or {},
                     "cpu_request": cpu_request,
                     "memory_request": memory_request,
+                    "managed": managed,  # NEW: Shows if managed by controller
+                    "deployment_name": owner_name,  # NEW: Parent deployment name
                 })
 
             return workloads
@@ -313,7 +339,12 @@ class KubernetesClient:
         cpu_request: str = "100m",
         memory_request: str = "128Mi",
     ) -> Dict:
-        """Deploy a customer workload pod.
+        """Deploy a customer workload as a managed Deployment.
+
+        Creates a Deployment (not standalone Pod) to ensure:
+        - Automatic pod recreation after eviction
+        - Survives node consolidation
+        - Managed by ReplicaSet controller
 
         Args:
             workload_name: Workload name (auto-generated if not provided)
@@ -330,7 +361,7 @@ class KubernetesClient:
                 timestamp = int(time.time())
                 workload_name = f"customer-demo-{timestamp}"
 
-            # Build pod spec
+            # Build pod template spec
             pod_spec = client.V1PodSpec(
                 scheduler_name="greenscale-scheduler",  # Use GreenScale scheduler for energy-aware placement
                 restart_policy="Always",
@@ -352,16 +383,16 @@ class KubernetesClient:
                 ],
             )
 
-            # Add node selector if target node specified (only if not using GreenScale scheduler)
+            # Add node selector if target node specified
             if target_node:
                 pod_spec.node_selector = {"kubernetes.io/hostname": target_node}
                 # If user specifies target node, use default scheduler instead
                 pod_spec.scheduler_name = "default-scheduler"
 
-            # Create pod manifest
-            pod = client.V1Pod(
-                api_version="v1",
-                kind="Pod",
+            # Create Deployment (managed workload with auto-recreation)
+            deployment = client.V1Deployment(
+                api_version="apps/v1",
+                kind="Deployment",
                 metadata=client.V1ObjectMeta(
                     name=workload_name,
                     namespace="default",
@@ -370,48 +401,103 @@ class KubernetesClient:
                         "managed-by": "greenscale-control-panel",
                     },
                 ),
-                spec=pod_spec,
+                spec=client.V1DeploymentSpec(
+                    replicas=1,  # Single pod instance
+                    selector=client.V1LabelSelector(
+                        match_labels={
+                            "app": "customer-demo",
+                            "workload-id": workload_name,  # Unique selector per deployment
+                        }
+                    ),
+                    template=client.V1PodTemplateSpec(
+                        metadata=client.V1ObjectMeta(
+                            labels={
+                                "app": "customer-demo",
+                                "workload-id": workload_name,
+                                "managed-by": "greenscale-control-panel",
+                            }
+                        ),
+                        spec=pod_spec,
+                    ),
+                ),
             )
 
-            # Create pod
-            created_pod = self.core_v1.create_namespaced_pod(
+            # Create deployment via AppsV1Api
+            created_deployment = self.apps_v1.create_namespaced_deployment(
                 namespace="default",
-                body=pod,
+                body=deployment,
             )
 
-            logger.info(f"[K8sClient] Created customer workload: {workload_name}")
+            logger.info(f"[K8sClient] Created customer deployment: {workload_name} (managed, auto-recreates)")
 
             return {
-                "pod_name": created_pod.metadata.name,
-                "namespace": created_pod.metadata.namespace,
+                "pod_name": workload_name,  # Deployment name (actual pod gets unique suffix)
+                "namespace": created_deployment.metadata.namespace,
                 "status": "created",
-                "message": f"Customer workload {workload_name} created successfully",
+                "message": f"Customer deployment {workload_name} created successfully (managed, survives consolidation)",
             }
 
         except Exception as e:
-            logger.error(f"[K8sClient] Failed to create customer workload: {e}")
+            logger.error(f"[K8sClient] Failed to create customer deployment: {e}")
             raise
 
-    def delete_customer_workload(self, pod_name: str) -> bool:
-        """Delete a customer workload pod.
+    def delete_customer_workload(self, name: str) -> bool:
+        """Delete a customer workload deployment.
+
+        Deletes the Deployment, which will cascade to ReplicaSet and Pods.
+        Accepts either a deployment name OR a pod name (will lookup parent deployment).
 
         Args:
-            pod_name: Pod name to delete
+            name: Deployment name OR pod name
 
         Returns:
             True if deleted successfully
         """
         try:
-            self.core_v1.delete_namespaced_pod(
-                name=pod_name,
+            # Try to determine if this is a pod name or deployment name
+            # Pod names have format: deployment-name-replicaset-hash-pod-hash
+            # Deployment names have format: deployment-name
+
+            deployment_name = name
+
+            # If the name looks like a pod (has extra suffixes), try to lookup the pod first
+            if name.count('-') >= 2:  # Likely a pod name (has RS + pod suffixes)
+                try:
+                    pod = self.core_v1.read_namespaced_pod(
+                        name=name,
+                        namespace="default"
+                    )
+
+                    # Extract deployment name from owner references
+                    if pod.metadata.owner_references:
+                        for ref in pod.metadata.owner_references:
+                            if ref.kind == "ReplicaSet":
+                                # Remove ReplicaSet hash suffix to get deployment name
+                                deployment_name = "-".join(ref.name.split("-")[:-1])
+                                logger.info(
+                                    f"[K8sClient] Resolved pod {name} to deployment {deployment_name}"
+                                )
+                                break
+                except ApiException as e:
+                    if e.status != 404:
+                        logger.warning(f"[K8sClient] Could not lookup pod {name}: {e}")
+                    # If pod lookup fails, treat 'name' as deployment name and continue
+
+            # Delete the deployment (cascade to pods)
+            self.apps_v1.delete_namespaced_deployment(
+                name=deployment_name,
                 namespace="default",
+                body=client.V1DeleteOptions(
+                    propagation_policy="Foreground",  # Delete pods first, then replicaset
+                    grace_period_seconds=5,
+                ),
             )
-            logger.info(f"[K8sClient] Deleted customer workload: {pod_name}")
+            logger.info(f"[K8sClient] Deleted customer deployment: {deployment_name}")
             return True
 
         except ApiException as e:
             if e.status == 404:
-                logger.warning(f"[K8sClient] Pod {pod_name} not found")
+                logger.warning(f"[K8sClient] Deployment {deployment_name} not found")
                 return False
-            logger.error(f"[K8sClient] Failed to delete pod {pod_name}: {e}")
+            logger.error(f"[K8sClient] Failed to delete deployment {deployment_name}: {e}")
             raise
