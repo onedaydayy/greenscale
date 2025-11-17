@@ -593,7 +593,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "greenscale_node_cpu_utilization_percent",
+          "expr": "greenscale_node_cpu_utilization_ratio * 100",
           "legendFormat": "{{node_id}} CPU",
           "refId": "A"
         },
@@ -602,7 +602,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "greenscale_node_memory_utilization_percent",
+          "expr": "greenscale_node_memory_utilization_ratio * 100",
           "legendFormat": "{{node_id}} Memory",
           "refId": "B"
         }
@@ -1116,7 +1116,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "consolidation_engine_cluster_cpu_utilization_ratio",
+          "expr": "max(consolidation_engine_cluster_cpu_utilization_ratio)",
           "instant": true,
           "legendFormat": "CPU",
           "refId": "A"
@@ -1126,7 +1126,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "consolidation_engine_cluster_memory_utilization_ratio",
+          "expr": "max(consolidation_engine_cluster_memory_utilization_ratio)",
           "instant": true,
           "legendFormat": "Memory",
           "refId": "B"
