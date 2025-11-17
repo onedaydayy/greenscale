@@ -64,6 +64,8 @@ class PodInfo(BaseModel):
     labels: dict = Field(default_factory=dict, description="Pod labels")
     cpu_request: Optional[str] = Field(None, description="CPU request (e.g., '100m', '1')")
     memory_request: Optional[str] = Field(None, description="Memory request (e.g., '128Mi', '1Gi')")
+    managed: Optional[str] = Field(None, description="Whether pod is managed by controller (e.g., 'Yes (Deployment)', 'No')")
+    deployment_name: Optional[str] = Field(None, description="Parent deployment name if managed")
 
 
 class NodeWithPods(BaseModel):
