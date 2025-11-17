@@ -215,6 +215,7 @@ def migrate_pods(source_node: str, target_node: str) -> dict:
         'pods_evicted': 0,
         'pods_failed': 0,
         'pods_skipped': 0,
+        'pods_standalone': 0,  # Standalone pods without controllers (would be obliterated)
         'error': None
     }
 
@@ -270,6 +271,7 @@ def migrate_pods(source_node: str, target_node: str) -> dict:
                     f"(no owner - would be obliterated if evicted)"
                 )
                 result['pods_skipped'] += 1
+                result['pods_standalone'] += 1  # Track separately to block consolidation
                 continue
 
             # Only evict pods managed by controllers (Deployment, ReplicaSet, StatefulSet, DaemonSet, Job)
@@ -282,6 +284,7 @@ def migrate_pods(source_node: str, target_node: str) -> dict:
                     f"with unsupported owner types: {owner_kinds}"
                 )
                 result['pods_skipped'] += 1
+                result['pods_standalone'] += 1  # Treat unsupported owners as standalone (unsafe)
                 continue
 
             # Safe to evict - has owner that will recreate it
@@ -407,6 +410,229 @@ def migrate_pods_from_node(source_node: str, target_node: str) -> dict:
     return migrate_pods(source_node, target_node)
 
 
+def apply_consolidation_cooldown_taint(node_name: str, cooldown_minutes: int = 3) -> bool:
+    """Apply a temporary cooldown taint to prevent immediate re-scheduling after consolidation.
+
+    This taint blocks the decision engine from scheduling new pods onto a node that was
+    just evacuated, preventing thrashing where:
+    1. Node gets evacuated and powered down
+    2. Uncordoned after success
+    3. Decision engine immediately schedules new pods there
+    4. Requires another consolidation cycle
+
+    The cooldown taint expires after a configurable duration and is automatically
+    removed by the consolidation engine's periodic analysis.
+
+    Args:
+        node_name: Name of the node to taint
+        cooldown_minutes: Duration to block scheduling (default: 3 minutes)
+
+    Returns:
+        True if successful, False otherwise
+
+    Raises:
+        RuntimeError: If kubernetes library not available
+    """
+    if not K8S_AVAILABLE:
+        error_msg = (
+            "Kubernetes library not available. Cannot apply cooldown taint. "
+            "Install with: pip install kubernetes>=28.0.0"
+        )
+        logging.error(error_msg)
+        raise RuntimeError(error_msg)
+
+    try:
+        config.load_incluster_config()
+        v1 = client.CoreV1Api()
+
+        # Read current node
+        node = v1.read_node(node_name)
+
+        # Calculate expiration timestamp (Unix timestamp - no colons allowed in taint values!)
+        from datetime import datetime, timedelta
+        import time as time_module
+        expiration = datetime.utcnow() + timedelta(minutes=cooldown_minutes)
+        expiration_unix = int(expiration.timestamp())  # Unix timestamp (integer, no special chars)
+
+        # Add cooldown taint with Unix timestamp as value
+        cooldown_taint = client.V1Taint(
+            key="greenscale.io/consolidation-cooldown",
+            value=str(expiration_unix),  # Must be string, but no colons/special chars
+            effect="NoSchedule"
+        )
+
+        # Append to existing taints
+        taints = node.spec.taints or []
+
+        # Remove any existing cooldown taints first
+        taints = [t for t in taints if t.key != "greenscale.io/consolidation-cooldown"]
+        taints.append(cooldown_taint)
+
+        # Patch node with new taint
+        body = client.V1Node(
+            spec=client.V1NodeSpec(taints=taints)
+        )
+        v1.patch_node(node_name, body)
+
+        expiration_readable = expiration.strftime("%Y-%m-%d %H:%M:%S UTC")
+        logging.info(
+            f"Applied consolidation cooldown taint to {node_name} "
+            f"(expires in {cooldown_minutes} minutes at {expiration_readable}, unix={expiration_unix})"
+        )
+        return True
+
+    except Exception as e:
+        logging.error(f"Failed to apply cooldown taint to {node_name}: {e}")
+        return False
+
+
+def remove_expired_cooldown_taints() -> int:
+    """Remove consolidation cooldown taints that have expired.
+
+    This function is called periodically by the consolidation engine to clean up
+    expired cooldown taints, allowing nodes to participate in scheduling again.
+
+    Returns:
+        Number of nodes with expired taints removed
+    """
+    if not K8S_AVAILABLE:
+        return 0
+
+    try:
+        config.load_incluster_config()
+        v1 = client.CoreV1Api()
+
+        from datetime import datetime
+
+        # Get all nodes with cooldown taint
+        nodes = v1.list_node()
+        removed_count = 0
+
+        for node in nodes.items:
+            if not node.spec.taints:
+                continue
+
+            # Find cooldown taint
+            cooldown_taint = None
+            for taint in node.spec.taints:
+                if taint.key == "greenscale.io/consolidation-cooldown":
+                    cooldown_taint = taint
+                    break
+
+            if not cooldown_taint:
+                continue
+
+            # Parse expiration timestamp from taint value (Unix timestamp)
+            try:
+                expiration_unix = int(cooldown_taint.value)
+                expiration = datetime.fromtimestamp(expiration_unix, tz=None)  # UTC
+                now = datetime.utcnow()
+
+                if now >= expiration:
+                    # Cooldown expired, remove taint
+                    updated_taints = [
+                        t for t in node.spec.taints
+                        if t.key != "greenscale.io/consolidation-cooldown"
+                    ]
+
+                    body = client.V1Node(
+                        spec=client.V1NodeSpec(
+                            taints=updated_taints if updated_taints else None
+                        )
+                    )
+                    v1.patch_node(node.metadata.name, body)
+
+                    expiration_readable = expiration.strftime("%Y-%m-%d %H:%M:%S UTC")
+                    logging.info(
+                        f"Removed expired cooldown taint from {node.metadata.name} "
+                        f"(expired at {expiration_readable})"
+                    )
+                    removed_count += 1
+                else:
+                    # Still cooling down
+                    remaining = (expiration - now).total_seconds() / 60
+                    logging.debug(
+                        f"Node {node.metadata.name} still in cooldown "
+                        f"({remaining:.1f} minutes remaining)"
+                    )
+
+            except Exception as e:
+                logging.warning(
+                    f"Could not parse cooldown taint value for {node.metadata.name}: {e}"
+                )
+
+        return removed_count
+
+    except Exception as e:
+        logging.error(f"Failed to remove expired cooldown taints: {e}")
+        return 0
+
+
+def uncordon_customer_nodes_after_consolidation() -> int:
+    """Uncordon all Ready customer nodes after successful consolidation.
+
+    This ensures that customer nodes that received evacuated workloads
+    are made schedulable again, allowing new pods to be placed.
+
+    Returns:
+        Number of nodes successfully uncordoned
+
+    Raises:
+        RuntimeError: If kubernetes library not available
+    """
+    if not K8S_AVAILABLE:
+        error_msg = (
+            "Kubernetes library not available. Cannot uncordon nodes. "
+            "Install with: pip install kubernetes>=28.0.0"
+        )
+        logging.error(error_msg)
+        raise RuntimeError(error_msg)
+
+    try:
+        config.load_incluster_config()
+        v1 = client.CoreV1Api()
+
+        # Get all customer nodes (labeled greenscale.io/node-type=customer)
+        nodes = v1.list_node(label_selector="greenscale.io/node-type=customer")
+
+        uncordoned_count = 0
+
+        for node in nodes.items:
+            node_name = node.metadata.name
+
+            # Only uncordon Ready nodes (skip NotReady/powered-down nodes)
+            node_ready = False
+            if node.status and node.status.conditions:
+                for condition in node.status.conditions:
+                    if condition.type == "Ready":
+                        node_ready = (condition.status == "True")
+                        break
+
+            if not node_ready:
+                logging.debug(f"Skipping NotReady node {node_name} (powered down)")
+                continue
+
+            # Check if node is currently cordoned
+            if node.spec.unschedulable:
+                logging.info(f"Uncordoning customer node {node_name} after consolidation")
+                if uncordon_node(node_name):
+                    uncordoned_count += 1
+            else:
+                logging.debug(f"Node {node_name} already schedulable (not cordoned)")
+
+        if uncordoned_count > 0:
+            logging.info(
+                f"✓ Uncordoned {uncordoned_count} customer nodes after consolidation "
+                f"(allows new pods to schedule)"
+            )
+
+        return uncordoned_count
+
+    except Exception as e:
+        logging.error(f"Failed to uncordon customer nodes: {e}")
+        return 0
+
+
 def uncordon_node(node_name: str) -> bool:
     """Make node schedulable again (remove cordon).
 
@@ -431,11 +657,25 @@ def uncordon_node(node_name: str) -> bool:
         config.load_incluster_config()
         v1 = client.CoreV1Api()
 
+        # Read current node state to check for taints
+        node = v1.read_node(node_name)
+
+        # Remove unschedulable taint if present
+        taints = node.spec.taints or []
+        updated_taints = [
+            taint for taint in taints
+            if taint.key != "node.kubernetes.io/unschedulable"
+        ]
+
+        # Patch node to make it schedulable and remove taint
         body = client.V1Node(
-            spec=client.V1NodeSpec(unschedulable=False)
+            spec=client.V1NodeSpec(
+                unschedulable=False,
+                taints=updated_taints if updated_taints else None  # None removes all if empty
+            )
         )
         v1.patch_node(node_name, body)
-        logging.info(f"Uncordoned node {node_name}")
+        logging.info(f"Uncordoned node {node_name} (removed unschedulable flag and taint)")
         return True
     except Exception as e:
         logging.error(f"Failed to uncordon {node_name}: {e}")

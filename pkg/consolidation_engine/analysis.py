@@ -291,38 +291,33 @@ def analyze_consolidation_opportunities(
 
     thresholds = get_utilization_thresholds()
 
-    # Categorize nodes by utilization
+    # Categorize ALL nodes by utilization (including reserved nodes)
     low_util_nodes, medium_util_nodes, high_util_nodes = categorize_nodes(node_metrics)
 
-    # Filter out nodes hosting reserved namespaces (GreenScale, monitoring, datastore)
-    # These nodes should NEVER be consolidated to protect critical infrastructure
+    # CRITICAL: Reserved nodes (hosting system pods) can NEVER be shut down
+    # But they CAN be used as targets to receive evacuated workloads
     reserved_nodes = get_nodes_hosting_reserved_namespaces()
 
+    # Separate nodes into evacuation candidates (can shut down) vs targets (can receive workloads)
+    # Evacuation candidates: Customer nodes only (NOT in reserved_nodes, AND node must be Ready)
+    # Potential targets: ALL nodes (reserved + customer)
+
+    # Filter reserved nodes AND NotReady nodes from evacuation candidates
+    # NotReady nodes are already powered down, can't evacuate them again!
+    evacuable_low = [(n, u) for n, u in low_util_nodes
+                     if n not in reserved_nodes and node_metrics[n].get('node_ready', True)]
+    evacuable_medium = [(n, u) for n, u in medium_util_nodes
+                        if n not in reserved_nodes and node_metrics[n].get('node_ready', True)]
+    evacuable_high = [(n, u) for n, u in high_util_nodes
+                      if n not in reserved_nodes and node_metrics[n].get('node_ready', True)]
+
     if reserved_nodes:
-        # Remove reserved nodes from all utilization categories
-        original_low_count = len(low_util_nodes)
-        original_medium_count = len(medium_util_nodes)
-        original_high_count = len(high_util_nodes)
-
-        low_util_nodes = [(n, u) for n, u in low_util_nodes if n not in reserved_nodes]
-        medium_util_nodes = [(n, u) for n, u in medium_util_nodes if n not in reserved_nodes]
-        high_util_nodes = [(n, u) for n, u in high_util_nodes if n not in reserved_nodes]
-
-        filtered_count = (
-            (original_low_count - len(low_util_nodes)) +
-            (original_medium_count - len(medium_util_nodes)) +
-            (original_high_count - len(high_util_nodes))
+        logging.info(
+            f"Reserved nodes (never shut down, can receive workloads): {sorted(reserved_nodes)}. "
+            f"Customer nodes eligible for evacuation: {len(evacuable_low)} low-util, "
+            f"{len(evacuable_medium)} medium-util, {len(evacuable_high)} high-util"
         )
-
-        if filtered_count > 0:
-            logging.info(
-                f"Filtered {filtered_count} nodes hosting reserved namespaces: {sorted(reserved_nodes)}. "
-                f"Available for consolidation: {len(low_util_nodes)} low-util, "
-                f"{len(medium_util_nodes)} medium-util, {len(high_util_nodes)} high-util"
-            )
-            NODES_FILTERED_RESERVED.set(filtered_count)
-        else:
-            NODES_FILTERED_RESERVED.set(0)
+        NODES_FILTERED_RESERVED.set(len(reserved_nodes))
     else:
         NODES_FILTERED_RESERVED.set(0)
 
@@ -344,27 +339,67 @@ def analyze_consolidation_opportunities(
         CONSOLIDATION_MODE.labels(mode="aggressive").set(1)
         CONSOLIDATION_MODE.labels(mode="normal").set(0)
 
-        if low_util_nodes:
-            # Prefer low utilization nodes
-            nodes_to_consolidate = [node for node, _ in low_util_nodes]
-            target_nodes = [node for node, _ in medium_util_nodes[:len(medium_util_nodes)//2]]
-        elif len(medium_util_nodes) >= 2:
-            # If no low nodes, consolidate lowest medium nodes
-            medium_util_nodes_sorted = sorted(medium_util_nodes, key=lambda x: x[1])
-            nodes_to_consolidate = [node for node, _ in medium_util_nodes_sorted[:1]]
-            target_nodes = [node for node, _ in medium_util_nodes_sorted[1:2]]
+        # Strategy: Evacuate low-util nodes incrementally for maximum energy savings
+        # Evacuate one at a time so other customer nodes can be targets
+        if evacuable_low:
+            # ANTI-THRASHING LOGIC: Use stable "anchor node" to prevent moving workloads back and forth
+            # Sort by node name (lexicographically) - lower names are preferred consolidation targets
+            # This creates a deterministic hierarchy: always consolidate TO earlier-named nodes
+            evacuable_low_sorted = sorted(evacuable_low, key=lambda x: x[0])  # Sort by node name
+
+            # Skip the first node (anchor) unless it's the ONLY one running
+            # The anchor node should never be evacuated - it's the stable consolidation target
+            if len(evacuable_low) > 1:
+                nodes_to_consolidate = [evacuable_low_sorted[1][0]]  # Evacuate 2nd node to 1st (anchor)
+                anchor_node = evacuable_low_sorted[0][0]
+                logging.info(
+                    f"Aggressive mode: Using {anchor_node} as stable anchor (never evacuate). "
+                    f"Evacuating {nodes_to_consolidate} to consolidate workloads "
+                    f"(out of {len(evacuable_low)} low-util nodes)"
+                )
+            else:
+                # Only one low-util node - evacuate it to core nodes if possible
+                nodes_to_consolidate = [evacuable_low_sorted[0][0]]
+                logging.info(
+                    f"Aggressive mode: Evacuating only low-util node {nodes_to_consolidate} "
+                    f"(will consolidate to core nodes)"
+                )
+
+            target_nodes = []  # Let k8s scheduler decide (could be other customers OR reserved nodes)
+        elif evacuable_medium:
+            # If no low-util customers, try evacuating lowest medium-util customer
+            evacuable_medium_sorted = sorted(evacuable_medium, key=lambda x: x[1])
+            nodes_to_consolidate = [node for node, _ in evacuable_medium_sorted[:1]]
+            target_nodes = []
             logging.info(
-                f"Aggressive mode: Consolidating medium nodes {nodes_to_consolidate} to {target_nodes}"
+                f"Aggressive mode: Evacuating lowest medium-util customer node {nodes_to_consolidate}"
             )
     else:
         # Normal consolidation for underutilized nodes
         CONSOLIDATION_MODE.labels(mode="aggressive").set(0)
         CONSOLIDATION_MODE.labels(mode="normal").set(1)
 
-        if len(low_util_nodes) >= 2:
-            # Consolidate lowest utilized nodes
-            nodes_to_consolidate = [node for node, _ in low_util_nodes[:len(low_util_nodes)//2]]
-            target_nodes = [node for node, _ in medium_util_nodes[:len(nodes_to_consolidate)]]
+        if evacuable_low:
+            # Normal mode: evacuate one low-util node at a time (more conservative than aggressive)
+            # Use same anchor node logic to prevent thrashing
+            evacuable_low_sorted = sorted(evacuable_low, key=lambda x: x[0])  # Sort by node name
+
+            # Skip the first node (anchor) unless it's the ONLY one running
+            if len(evacuable_low) > 1:
+                nodes_to_consolidate = [evacuable_low_sorted[1][0]]  # Evacuate 2nd node to 1st (anchor)
+                anchor_node = evacuable_low_sorted[0][0]
+                logging.info(
+                    f"Normal mode: Using {anchor_node} as stable anchor. "
+                    f"Evacuating {nodes_to_consolidate} (out of {len(evacuable_low)} low-util nodes)"
+                )
+            else:
+                # Only one low-util node - evacuate it to core nodes if possible
+                nodes_to_consolidate = [evacuable_low_sorted[0][0]]
+                logging.info(
+                    f"Normal mode: Evacuating only low-util node {nodes_to_consolidate}"
+                )
+
+            target_nodes = []  # Let k8s scheduler decide
 
     # Query ML prediction and apply overrides
     prediction = query_ml_prediction(node_metrics, carbon_intensity, temperature)

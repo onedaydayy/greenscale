@@ -173,23 +173,35 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                         migration_result = migrate_pods(source_node, target_node)
 
                         if migration_result['success']:
-                            # CRITICAL: Check if there are skipped pods that would be obliterated
-                            if migration_result['pods_skipped'] > 0:
+                            # CRITICAL: Check for standalone pods that would be obliterated
+                            # Note: System pods (DaemonSets, kube-system) are skipped but DON'T block consolidation
+                            # They're managed by controllers and will be recreated elsewhere
+                            # Only standalone pods (no owner) block consolidation
+                            standalone_pods = migration_result.get('pods_standalone', 0)
+
+                            if standalone_pods > 0:
                                 logging.warning(
-                                    f"Cannot consolidate {source_node}: {migration_result['pods_skipped']} pods would be obliterated "
-                                    f"(standalone pods or reserved namespaces). Uncordoning node."
+                                    f"Cannot consolidate {source_node}: {standalone_pods} standalone pods would be obliterated "
+                                    f"(no controller to recreate them). Uncordoning node."
                                 )
                                 # Uncordon node to restore capacity
                                 from k8s_integration import uncordon_node
                                 uncordon_node(source_node)
                                 success = False
-                                CONSOLIDATIONS_FAILED.labels(reason="skipped_pods_present").inc()
+                                CONSOLIDATIONS_FAILED.labels(reason="standalone_pods_present").inc()
                                 continue  # Skip this node, don't power it down
+
+                            # Log if system pods were skipped (expected, not a problem)
+                            if migration_result['pods_skipped'] > 0:
+                                logging.info(
+                                    f"Skipped {migration_result['pods_skipped']} system pods on {source_node} "
+                                    f"(DaemonSets/reserved namespaces - will be recreated elsewhere)"
+                                )
 
                             logging.info(
                                 f"Successfully migrated pods from {source_node}: "
                                 f"{migration_result['pods_migrated']} pods moved, "
-                                f"{migration_result['pods_skipped']} skipped"
+                                f"{migration_result['pods_skipped']} system pods skipped"
                             )
                             migrated_nodes.append(source_node)
 
@@ -227,6 +239,20 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                         logging.info(f"Successfully powered off node {node}")
                         successfully_powered_down.append(node)
                         NODES_POWERED_DOWN.inc()
+
+                        # Apply consolidation cooldown taint to prevent immediate re-scheduling
+                        # This prevents thrashing where decision engine immediately schedules new pods
+                        # onto the evacuated node after uncordoning
+                        try:
+                            from k8s_integration import apply_consolidation_cooldown_taint
+                            cooldown_minutes = int(os.getenv("CONSOLIDATION_COOLDOWN_MINUTES", "3"))
+                            if apply_consolidation_cooldown_taint(node, cooldown_minutes):
+                                logging.info(
+                                    f"Applied {cooldown_minutes}-minute cooldown taint to {node} "
+                                    f"(blocks scheduling until cooldown expires)"
+                                )
+                        except Exception as e:
+                            logging.warning(f"Failed to apply cooldown taint to {node}: {e}")
                     else:
                         logging.error(f"Failed to power down {node}, attempting rollback...")
                         success = False
@@ -262,6 +288,17 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
             PODS_MIGRATED.inc(total_pods_migrated)
             PODS_EVICTED.inc(total_pods_evicted)
             NODES_CORDONED.inc(total_nodes_cordoned)
+
+            # CRITICAL FIX: Uncordon all Ready customer nodes after consolidation
+            # This ensures that customer nodes that received evacuated workloads can receive new pods
+            # Prevents pending pods caused by cordoned target nodes
+            try:
+                from k8s_integration import uncordon_customer_nodes_after_consolidation
+                uncordoned_count = uncordon_customer_nodes_after_consolidation()
+                if uncordoned_count > 0:
+                    logging.info(f"Uncordoned {uncordoned_count} customer nodes (enables new pod scheduling)")
+            except Exception as e:
+                logging.warning(f"Failed to uncordon customer nodes after consolidation: {e}")
 
             # Step 3: Record consolidation in history
             self._record_consolidation_history(nodes_to_consolidate, target_nodes, success)
@@ -318,6 +355,17 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
         while self.running:
             try:
                 logging.info("Running periodic consolidation analysis...")
+
+                # CRITICAL: Remove expired consolidation cooldown taints
+                # This allows nodes that were evacuated to participate in scheduling again
+                # after the cooldown period expires
+                try:
+                    from k8s_integration import remove_expired_cooldown_taints
+                    removed = remove_expired_cooldown_taints()
+                    if removed > 0:
+                        logging.info(f"Removed expired cooldown taints from {removed} nodes")
+                except Exception as e:
+                    logging.warning(f"Failed to remove expired cooldown taints: {e}")
 
                 # Check consolidation cooldown
                 if self.last_consolidation_time:
