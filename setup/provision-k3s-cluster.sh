@@ -231,17 +231,23 @@ echo "Token: ${TOKEN:0:20}..."
 echo ""
 
 echo "=================================================="
-echo "Step 4: Joining agent nodes to cluster"
+echo "Step 4: Joining agent nodes to cluster (parallel)"
 echo "=================================================="
 
-echo "Joining k3s-agent1 to cluster..."
-$MULTIPASS_CMD exec k3s-agent1 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"
-echo "✓ k3s-agent1 joined"
-echo ""
+# Join agents in parallel
+{
+    echo "Joining k3s-agent1 to cluster..."
+    $MULTIPASS_CMD exec k3s-agent1 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -" && echo "✓ k3s-agent1 joined" &
+    pid_agent1=$!
 
-echo "Joining k3s-agent2 to cluster..."
-$MULTIPASS_CMD exec k3s-agent2 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"
-echo "✓ k3s-agent2 joined"
+    echo "Joining k3s-agent2 to cluster..."
+    $MULTIPASS_CMD exec k3s-agent2 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -" && echo "✓ k3s-agent2 joined" &
+    pid_agent2=$!
+
+    # Wait for both joins to complete
+    wait $pid_agent1
+    wait $pid_agent2
+}
 echo ""
 
 # Provision and join customer VMs if requested
@@ -250,9 +256,10 @@ if [ "$CUSTOMER_VMS" -gt 0 ]; then
     echo "Step 4b: Provisioning and Joining Customer VMs"
     echo "=================================================="
     echo ""
-    echo "Provisioning $CUSTOMER_VMS customer VM(s)..."
+    echo "Provisioning $CUSTOMER_VMS customer VM(s) (sequential due to Multipass)..."
     echo ""
 
+    # Phase 1: Provision all VMs sequentially (Multipass requirement)
     for i in $(seq 1 $CUSTOMER_VMS); do
         VM_NAME="k3s-client-$i"
 
@@ -261,14 +268,31 @@ if [ "$CUSTOMER_VMS" -gt 0 ]; then
         sleep 5
         wait_for_vm "$VM_NAME"
         echo ""
-
-        echo "[$i/$CUSTOMER_VMS] Joining $VM_NAME to cluster..."
-        $MULTIPASS_CMD exec "$VM_NAME" -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"
-        echo "✓ $VM_NAME joined to cluster"
-        echo ""
     done
 
-    echo "✓ All $CUSTOMER_VMS customer VM(s) provisioned and joined"
+    echo "✓ All $CUSTOMER_VMS customer VM(s) provisioned"
+    echo ""
+
+    # Phase 2: Join all VMs to cluster in parallel
+    echo "Joining customer VMs to cluster (parallel)..."
+    pids=()
+    for i in $(seq 1 $CUSTOMER_VMS); do
+        VM_NAME="k3s-client-$i"
+        {
+            echo "  Joining $VM_NAME to cluster..."
+            $MULTIPASS_CMD exec "$VM_NAME" -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"
+            echo "  ✓ $VM_NAME joined to cluster"
+        } &
+        pids+=($!)
+    done
+
+    # Wait for all joins to complete
+    for pid in "${pids[@]}"; do
+        wait $pid
+    done
+
+    echo ""
+    echo "✓ All $CUSTOMER_VMS customer VM(s) joined to cluster"
     echo ""
 fi
 
@@ -310,20 +334,26 @@ echo "=================================================="
 echo "Waiting for all nodes to be ready..."
 sleep 10
 
-# Label core nodes (system pods allowed)
-echo "Labeling core nodes (k3s-master, k3s-agent1, k3s-agent2)..."
-$KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-master greenscale.io/node-type=core --overwrite || true
-$KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-agent1 greenscale.io/node-type=core --overwrite || true
-$KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-agent2 greenscale.io/node-type=core --overwrite || true
+# Label all nodes in parallel
+echo "Labeling nodes (parallel)..."
 
-# Label customer nodes (only customer workloads)
-if [ "$CUSTOMER_VMS" -gt 0 ]; then
-    echo "Labeling customer nodes (k3s-client-1 to k3s-client-$CUSTOMER_VMS)..."
-    for i in $(seq 1 $CUSTOMER_VMS); do
-        NODE_NAME="k3s-client-$i"
-        $KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes "$NODE_NAME" greenscale.io/node-type=customer --overwrite || echo "  ⚠ Node $NODE_NAME not ready yet (will be labeled on first deploy)"
-    done
-fi
+{
+    # Label core nodes
+    $KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-master greenscale.io/node-type=core --overwrite 2>/dev/null || true &
+    $KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-agent1 greenscale.io/node-type=core --overwrite 2>/dev/null || true &
+    $KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes k3s-agent2 greenscale.io/node-type=core --overwrite 2>/dev/null || true &
+
+    # Label customer nodes (if any)
+    if [ "$CUSTOMER_VMS" -gt 0 ]; then
+        for i in $(seq 1 $CUSTOMER_VMS); do
+            NODE_NAME="k3s-client-$i"
+            $KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml label nodes "$NODE_NAME" greenscale.io/node-type=customer --overwrite 2>/dev/null || true &
+        done
+    fi
+
+    # Wait for all labeling operations
+    wait
+}
 
 echo "✓ Node labeling complete"
 echo ""

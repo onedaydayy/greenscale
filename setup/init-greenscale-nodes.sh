@@ -222,38 +222,46 @@ register_node() {
     fi
 }
 
-# Register k3s-master (control plane in cool zone)
-# HVAC Zone: hvac-zone-1 (20°C, cool - optimal for consolidation)
-register_node \
-    "k3s-master" \
-    "k3s-master" \
-    2 \
-    2 \
-    "zone-a" \
-    "US" \
-    "hvac-zone-1"
+# Register core nodes in parallel for faster deployment
+echo "Registering core nodes (parallel)..."
 
-# Register k3s-agent1 (low-power worker in medium zone)
-# HVAC Zone: hvac-zone-2 (22°C, medium - normal operation)
-register_node \
-    "k3s-agent1" \
-    "k3s-agent1" \
-    1 \
-    1 \
-    "zone-b" \
-    "US" \
-    "hvac-zone-2"
+{
+    # Register k3s-master (control plane in cool zone)
+    # HVAC Zone: hvac-zone-1 (20°C, cool - optimal for consolidation)
+    register_node \
+        "k3s-master" \
+        "k3s-master" \
+        2 \
+        2 \
+        "zone-a" \
+        "US" \
+        "hvac-zone-1" &
 
-# Register k3s-agent2 (high-power worker in hot zone)
-# HVAC Zone: hvac-zone-3 (26°C, hot - should be evacuated during consolidation)
-register_node \
-    "k3s-agent2" \
-    "k3s-agent2" \
-    4 \
-    4 \
-    "zone-c" \
-    "US" \
-    "hvac-zone-3"
+    # Register k3s-agent1 (low-power worker in medium zone)
+    # HVAC Zone: hvac-zone-2 (22°C, medium - normal operation)
+    register_node \
+        "k3s-agent1" \
+        "k3s-agent1" \
+        1 \
+        1 \
+        "zone-b" \
+        "US" \
+        "hvac-zone-2" &
+
+    # Register k3s-agent2 (high-power worker in hot zone)
+    # HVAC Zone: hvac-zone-3 (26°C, hot - should be evacuated during consolidation)
+    register_node \
+        "k3s-agent2" \
+        "k3s-agent2" \
+        4 \
+        4 \
+        "zone-c" \
+        "US" \
+        "hvac-zone-3" &
+
+    # Wait for all core node registrations to complete
+    wait
+}
 
 # Auto-detect and register customer VMs (k3s-client-N)
 # HVAC Zone: default (22°C, medium temperature - normal operation)
@@ -271,17 +279,27 @@ if [ -n "$KUBECTL_CMD" ] && [ -f "$KUBECONFIG_PATH" ]; then
         done
         echo ""
 
-        # Register each customer node
-        echo "$customer_nodes" | while read -r node_name; do
-            # Customer VMs all have same specs: 2 CPUs, 2GB RAM
-            register_node \
-                "$node_name" \
-                "$node_name" \
-                2 \
-                2 \
-                "customer-zone" \
-                "US" \
-                "default"
+        # Register each customer node in parallel
+        echo "Registering customer nodes (parallel)..."
+        pids=()
+        while IFS= read -r node_name; do
+            if [ -n "$node_name" ]; then
+                # Customer VMs all have same specs: 2 CPUs, 2GB RAM
+                register_node \
+                    "$node_name" \
+                    "$node_name" \
+                    2 \
+                    2 \
+                    "customer-zone" \
+                    "US" \
+                    "default" &
+                pids+=($!)
+            fi
+        done <<< "$customer_nodes"
+
+        # Wait for all customer node registrations to complete
+        for pid in "${pids[@]}"; do
+            wait $pid
         done
     else
         echo "No customer VMs found (this is normal if using --customer-vms 0)"

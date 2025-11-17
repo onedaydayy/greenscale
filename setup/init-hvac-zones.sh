@@ -122,49 +122,57 @@ create_hvac_zone() {
 
 # HVAC Zone Configurations
 # These match the node assignments in init-greenscale-nodes.sh
+# Creating all zones in parallel for faster deployment
 
-# hvac-zone-1: Cool zone (optimal for consolidation)
-# Used by: k3s-master
-create_hvac_zone \
-    "hvac-zone-1" \
-    20.0 \
-    45.0 \
-    3.5 \
-    1.5 \
-    3.0 \
-    "Cool zone - optimal for consolidation"
+echo "Creating HVAC zones (parallel)..."
 
-# hvac-zone-2: Medium zone (normal operation)
-# Used by: k3s-agent1
-create_hvac_zone \
-    "hvac-zone-2" \
-    22.0 \
-    47.0 \
-    4.2 \
-    2.0 \
-    4.0 \
-    "Medium zone - normal operation"
+{
+    # hvac-zone-1: Cool zone (optimal for consolidation)
+    # Used by: k3s-master
+    create_hvac_zone \
+        "hvac-zone-1" \
+        20.0 \
+        45.0 \
+        3.5 \
+        1.5 \
+        3.0 \
+        "Cool zone - optimal for consolidation" &
 
-# hvac-zone-3: Hot zone (should be evacuated during consolidation)
-# Used by: k3s-agent2
-create_hvac_zone \
-    "hvac-zone-3" \
-    26.0 \
-    52.0 \
-    6.8 \
-    3.0 \
-    6.0 \
-    "Hot zone - prioritize evacuation"
+    # hvac-zone-2: Medium zone (normal operation)
+    # Used by: k3s-agent1
+    create_hvac_zone \
+        "hvac-zone-2" \
+        22.0 \
+        47.0 \
+        4.2 \
+        2.0 \
+        4.0 \
+        "Medium zone - normal operation" &
 
-# default: Fallback zone for unknown nodes
-create_hvac_zone \
-    "default" \
-    22.0 \
-    45.0 \
-    5.0 \
-    2.0 \
-    5.0 \
-    "Default fallback zone"
+    # hvac-zone-3: Hot zone (should be evacuated during consolidation)
+    # Used by: k3s-agent2
+    create_hvac_zone \
+        "hvac-zone-3" \
+        26.0 \
+        52.0 \
+        6.8 \
+        3.0 \
+        6.0 \
+        "Hot zone - prioritize evacuation" &
+
+    # default: Fallback zone for unknown nodes
+    create_hvac_zone \
+        "default" \
+        22.0 \
+        45.0 \
+        5.0 \
+        2.0 \
+        5.0 \
+        "Default fallback zone" &
+
+    # Wait for all zone creations to complete
+    wait
+}
 
 echo ""
 echo "=================================================="

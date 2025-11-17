@@ -548,15 +548,22 @@ deploy_greenscale_services() {
     $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" apply -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/k8s-greenscale.yaml")"
 
     echo ""
-    echo "Waiting for GreenScale services to be ready..."
+    echo "Waiting for GreenScale services to be ready (parallel check)..."
 
-    # Wait for all deployments to be ready
-    wait_for_deployment "greenscale" "decision-engine"
-    wait_for_deployment "greenscale" "consolidation-engine"
-    wait_for_deployment "greenscale" "sustainability-signals"
-    wait_for_deployment "greenscale" "power-management-service"
-    wait_for_deployment "greenscale" "bms-data-feeder"
-    wait_for_deployment "greenscale" "predictive-scaling-engine"
+    # Wait for all deployments to be ready in a single kubectl wait command (more efficient)
+    # Note: Only waiting for services in k8s-greenscale.yaml (8 total)
+    # workload-simulator and control-panel are separate and not deployed by default
+    $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" wait --for=condition=available \
+        --timeout=300s \
+        -n greenscale \
+        deployment/decision-engine \
+        deployment/consolidation-engine \
+        deployment/sustainability-signals \
+        deployment/power-management-service \
+        deployment/bms-data-feeder \
+        deployment/predictive-scaling-engine \
+        deployment/power-monitor \
+        deployment/greenscale-controller
 
     echo -e "${GREEN}✓${NC} All GreenScale services deployed successfully"
 }
