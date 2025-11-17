@@ -50,10 +50,6 @@ def call_predictive():
     print("  predicted_cpu_usage:", resp.predicted_cpu_usage)
     print("  predicted_memory_usage:", resp.predicted_memory_usage)
     print("  confidence:", resp.confidence)
-    try:
-        print("  cost_analysis:", resp.cost_analysis)
-    except Exception:
-        pass
     return resp
 
 def trigger_consolidation(dry_run=True):

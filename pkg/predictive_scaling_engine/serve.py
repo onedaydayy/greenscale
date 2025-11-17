@@ -25,7 +25,6 @@ import predictive_scaling_pb2_grpc
 
 # Import local modules
 from models import HybridPredictiveModel
-from cost_model import MultiCostOptimizer
 from data_collector import PrometheusDataCollector
 
 logging.basicConfig(
@@ -117,15 +116,6 @@ RPC_LATENCY = Histogram('predictive_scaling_rpc_latency_seconds', 'RPC latency i
 MODEL_ACCURACY = Gauge('predictive_scaling_model_accuracy', 'Model R² accuracy score')
 PREDICTIONS_SERVED = Counter('predictive_scaling_predictions_total', 'Total predictions served')
 MODEL_INFO = Info('predictive_scaling_model', 'Model version and metadata')
-TRAINING_DURATION = Histogram(
-    'predictive_scaling_training_duration_seconds',
-    'Model training duration in seconds',
-    buckets=[10, 30, 60, 120, 300, 600]  # 10s to 10min
-)
-TRAINING_TIMESTAMP = Gauge(
-    'predictive_scaling_last_training_timestamp',
-    'Unix timestamp of last training'
-)
 TRAINING_SAMPLES = Gauge(
     'predictive_scaling_training_samples',
     'Number of samples used in last training'
@@ -138,13 +128,7 @@ INFERENCE_LATENCY = Histogram(
 PREDICTION_CPU = Gauge('predictive_scaling_predicted_cpu_usage', 'Last predicted CPU usage (0-1)')
 PREDICTION_MEMORY = Gauge('predictive_scaling_predicted_memory_usage', 'Last predicted memory usage (0-1)')
 RECOMMENDED_NODES = Gauge('predictive_scaling_recommended_nodes', 'Last recommended node count')
-
-# Cost breakdown metrics
-COST_ENERGY = Gauge('predictive_scaling_cost_energy', 'Energy cost component (normalized)')
-COST_THERMAL = Gauge('predictive_scaling_cost_thermal', 'Thermal cost component (normalized)')
-COST_CARBON = Gauge('predictive_scaling_cost_carbon', 'Carbon cost component (normalized)')
-COST_WAKEUP = Gauge('predictive_scaling_cost_wakeup', 'Wake-up cost component (normalized)')
-COST_TOTAL = Gauge('predictive_scaling_cost_total', 'Total cost (normalized)')
+PREDICTION_CONFIDENCE = Gauge('predictive_scaling_prediction_confidence', 'Last prediction confidence (0-1)')
 
 # Health and alerting metrics
 SERVICE_HEALTH = Enum('predictive_scaling_service_health', 'Service health status', states=['healthy', 'degraded', 'critical'])
@@ -162,7 +146,6 @@ class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
     def __init__(self):
         self.model_path = os.getenv("MODEL_PATH", "model.pkl")
         self.model = None
-        self.cost_optimizer = MultiCostOptimizer()
         self.data_collector = PrometheusDataCollector()
         self.model_version = "unknown"
         self.trained_at = "unknown"
@@ -288,327 +271,129 @@ class PredictiveServicer(predictive_scaling_pb2_grpc.PredictiveServiceServicer):
                 carbon_intensity = request.environmental_signals.get('carbon_intensity', 300.0)
                 temperature = request.environmental_signals.get('temperature', 22.0)
                 
-                # AUTO-DETECT: Query Kubernetes for current node count
-                if 'current_nodes' in request.environmental_signals and request.environmental_signals['current_nodes'] > 0:
-                    current_nodes = int(request.environmental_signals['current_nodes'])
-                    logger.info(f"📥 Using test scenario node count: {current_nodes}")
-                else:
-                    current_nodes = get_current_node_count()
-                    logger.info(f"🔍 Auto-detected from cluster: {current_nodes} nodes")
-                
-                # Analyze past 10 minutes of data from Prometheus
-                recent_data = self.data_collector.collect_recent_window(window_minutes=10)
-                
-                if recent_data:
-                    logger.info(f"📈 10-min trend: CPU={recent_data['cpu_trend']:.4f}, MEM={recent_data['mem_trend']:.4f}")
-                    
-                    # Adjust features based on trend
-                    if recent_data['cpu_trend'] > 0.01:
-                        cpu_current = min(cpu_current * 1.1, 0.95)
-                        logger.info("⬆️  CPU trend increasing, adjusting prediction")
-                    elif recent_data['cpu_trend'] < -0.01:
-                        cpu_current = max(cpu_current * 0.9, 0.1)
-                        logger.info("⬇️  CPU trend decreasing, adjusting prediction")
-                
-                # Prepare features for prediction
+                # Collect real-time data from all sources
+                logger.info("🔍 Collecting inference features from K8s API, Sustainability Signals, etcd...")
+                data = self.data_collector.collect_inference_features(window_minutes=10)
+
+                if not data or data['df'].empty:
+                    logger.error("❌ No real-time data available - cannot predict")
+                    context.abort(grpc.StatusCode.UNAVAILABLE, "Data collection failed")
+
+                df = data['df']
+                env = data['environmental']
+
+                logger.info(f"✅ Collected {len(df)} data points from K8s API")
+                logger.info(f"   Carbon intensity: {env['carbon_intensity']:.1f} gCO2/kWh")
+                logger.info(f"   HVAC temperature: {env['hvac_temp']:.1f}°C")
+                logger.info(f"   Node count: {env['node_count']}")
+
+                # Extract REAL lag features from historical data
                 features = pd.DataFrame([{
+                    # Temporal features
                     'hour': ts.hour,
                     'day_of_week': ts.weekday(),
                     'is_weekend': 1 if ts.weekday() >= 5 else 0,
                     'is_business_hours': 1 if 9 <= ts.hour <= 17 else 0,
-                    'cpu_lag_1': cpu_current,
-                    'cpu_lag_2': cpu_lag,
-                    'cpu_lag_6': cpu_lag,
-                    'cpu_lag_24': cpu_lag,
-                    'mem_lag_1': mem_current,
-                    'mem_lag_2': mem_lag,
-                    'mem_lag_6': mem_lag,
-                    'mem_lag_24': mem_lag,
-                    'cpu_ma_10': cpu_current,
-                    'cpu_std_10': 0.05,
-                    'mem_ma_10': mem_current,
-                    'mem_std_10': 0.05,
+
+                    # CPU features - REAL historical values
+                    'cpu_lag_1': float(df['cpu_usage'].iloc[-2]) if len(df) >= 2 else float(df['cpu_usage'].iloc[-1]),
+                    'cpu_lag_2': float(df['cpu_usage'].iloc[-3]) if len(df) >= 3 else float(df['cpu_usage'].iloc[-1]),
+                    'cpu_lag_5': float(df['cpu_usage'].iloc[-6]) if len(df) >= 6 else float(df['cpu_usage'].iloc[-1]),
+                    'cpu_lag_10': float(df['cpu_usage'].iloc[-11]) if len(df) >= 11 else float(df['cpu_usage'].iloc[-1]),
+                    'cpu_ma_10': float(df['cpu_usage'].mean()),
+                    'cpu_std_10': max(float(df['cpu_usage'].std()), 0.01),  # Avoid zero std
+                    'cpu_trend': float(df['cpu_usage'].diff().mean()),
+
+                    # Memory features - REAL historical values
+                    'mem_lag_1': float(df['memory_usage'].iloc[-2]) if len(df) >= 2 else float(df['memory_usage'].iloc[-1]),
+                    'mem_lag_2': float(df['memory_usage'].iloc[-3]) if len(df) >= 3 else float(df['memory_usage'].iloc[-1]),
+                    'mem_lag_5': float(df['memory_usage'].iloc[-6]) if len(df) >= 6 else float(df['memory_usage'].iloc[-1]),
+                    'mem_lag_10': float(df['memory_usage'].iloc[-11]) if len(df) >= 11 else float(df['memory_usage'].iloc[-1]),
+                    'mem_ma_10': float(df['memory_usage'].mean()),
+                    'mem_std_10': max(float(df['memory_usage'].std()), 0.01),
+                    'mem_trend': float(df['memory_usage'].diff().mean()),
+
+                    # Environmental features
+                    'carbon_intensity': env['carbon_intensity'],
+                    'hvac_temp': env['hvac_temp']
                 }])
-                
-                # Make base prediction (MEASURE INFERENCE TIME)
+
+                # Use node count from collected data
+                current_nodes = env['node_count']
+
+                # Check if model is loaded before prediction
+                if self.model is None:
+                    logger.error("❌ Model not loaded - cannot predict")
+                    context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Model unavailable")
+
+                # Make prediction (MEASURE INFERENCE TIME)
                 import time
                 inference_start = time.time()
-                cpu_pred_base, mem_pred_base = self.model.predict(features)
+                cpu_pred, mem_pred = self.model.predict(features)
                 inference_duration = time.time() - inference_start
-                
+
                 # Record inference latency
                 INFERENCE_LATENCY.observe(inference_duration)
-                
-                # SMART OVERRIDE: Only override if current load is HIGH (>75%)
-                if cpu_current > 0.75:
-                    cpu_pred = max(cpu_pred_base, cpu_current * 0.95)
-                    if cpu_pred > cpu_pred_base:
-                        logger.info(f"⚠️  High load detected ({cpu_current:.1%}), overriding CPU prediction from {cpu_pred_base:.3f} to {cpu_pred:.3f}")
+
+                logger.info(f"🔮 ML Prediction - CPU: {cpu_pred:.3f}, Memory: {mem_pred:.3f} (inference: {inference_duration*1000:.1f}ms)")
+
+                # Simple threshold-based decision logic
+                MAX_UTIL = float(os.getenv("MAX_UTILIZATION", "0.85"))
+                MIN_UTIL = float(os.getenv("MIN_UTILIZATION", "0.30"))
+                TARGET_UTIL = float(os.getenv("TARGET_UTILIZATION", "0.575"))  # Midpoint between min and max
+
+                # Calculate predicted per-node utilization
+                predicted_cpu_per_node = cpu_pred
+
+                # Threshold-based decision
+                if predicted_cpu_per_node > MAX_UTIL:
+                    action = "scale_up"
+                    # Confidence increases as we exceed threshold
+                    confidence = min((predicted_cpu_per_node - MAX_UTIL) / (1.0 - MAX_UTIL), 1.0)
+                    logger.info(f"📈 SCALE UP: per-node CPU {predicted_cpu_per_node:.2f} > max {MAX_UTIL:.2f} (confidence: {confidence:.2f})")
+
+                elif predicted_cpu_per_node < MIN_UTIL:
+                    action = "scale_down"
+                    # Confidence increases as we drop below threshold
+                    confidence = min((MIN_UTIL - predicted_cpu_per_node) / MIN_UTIL, 1.0)
+                    logger.info(f"📉 SCALE DOWN: per-node CPU {predicted_cpu_per_node:.2f} < min {MIN_UTIL:.2f} (confidence: {confidence:.2f})")
+
                 else:
-                    cpu_pred = cpu_pred_base
-                
-                if mem_current > 0.70:
-                    mem_pred = max(mem_pred_base, mem_current * 0.95)
-                    if mem_pred > mem_pred_base:
-                        logger.info(f"⚠️  High memory detected ({mem_current:.1%}), overriding Memory prediction from {mem_pred_base:.3f} to {mem_pred:.3f}")
-                else:
-                    mem_pred = mem_pred_base
-                
+                    action = "maintain"
+                    # Confidence is highest near target utilization
+                    distance_from_target = abs(predicted_cpu_per_node - TARGET_UTIL)
+                    confidence = 1.0 - min(distance_from_target / (MAX_UTIL - MIN_UTIL), 1.0)
+                    logger.info(f"✅ MAINTAIN: per-node CPU {predicted_cpu_per_node:.2f} within [{MIN_UTIL:.2f}, {MAX_UTIL:.2f}] (confidence: {confidence:.2f})")
 
-                logger.info(f"🔮 Predicted CPU: {cpu_pred:.3f}, Memory: {mem_pred:.3f}")
+                # Recommended nodes stays the same (not used by consolidation engine)
+                optimal_nodes = current_nodes
 
-                # ---- NEW: capacity-aware predicted_load and optimizer call ----
-                import json
-
-                # 1) determine current_nodes: prefer current_metrics, then environmental_signals, then auto-detect
-                if 'current_nodes' in request.current_metrics and int(request.current_metrics['current_nodes']) > 0:
-                    current_nodes = int(request.current_metrics['current_nodes'])
-                    logger.info(f"📥 Using current_nodes from request.current_metrics: {current_nodes}")
-                elif 'current_nodes' in request.environmental_signals and int(request.environmental_signals.get('current_nodes', 0)) > 0:
-                    current_nodes = int(request.environmental_signals.get('current_nodes'))
-                    logger.info(f"📥 Using current_nodes from environmental_signals: {current_nodes}")
-                else:
-                    current_nodes = get_current_node_count()
-                    logger.info(f"🔍 Auto-detected from cluster: {current_nodes} nodes")
-
-                # 2) attempt to parse node_capacities (JSON list in environmental_signals['node_capacities'])
-                node_capacities = None
-                nc_str = request.environmental_signals.get('node_capacities') if hasattr(request, 'environmental_signals') else None
-                if nc_str:
-                    try:
-                        node_capacities = json.loads(nc_str) if isinstance(nc_str, str) else nc_str
-                        # validate it's a list of positive numbers
-                        if not isinstance(node_capacities, (list, tuple)) or not all(float(x) > 0 for x in node_capacities):
-                            logger.warning("node_capacities provided but invalid format; ignoring")
-                            node_capacities = None
-                        else:
-                            logger.info(f"🔧 Using provided node_capacities: {node_capacities}")
-                    except Exception as e:
-                        logger.warning(f"Failed to parse node_capacities: {e}")
-                        node_capacities = None
-
-                # 2b) If node capacities weren't provided in the request, attempt to query
-                # the Power Management Service (PMS) for registered nodes and their CPU
-                # capacities (this uses the POWER_MANAGEMENT_URL env var if present).
-                if not node_capacities:
-                    pms_info = fetch_nodes_from_pms()
-                    if pms_info:
-                        pms_count, pms_capacities = pms_info
-                        node_capacities = pms_capacities
-                        current_nodes = pms_count
-                        logger.info(f"📡 Retrieved {pms_count} nodes from PMS; capacities: {pms_capacities}")
-
-                # 3) compute predicted_load depending on whether we have capacities
-                if node_capacities:
-                    # Treat cpu_pred as per-node fraction; estimate total CPU cores required
-                    total_cores_available = sum(float(c) for c in node_capacities)
-                    predicted_total_cpu_cores = cpu_pred * total_cores_available
-                    # pass predicted_total_cpu_cores as predicted_load into optimizer in capacity mode
-                    logger.info(f"Predicted total CPU demand (cores approx): {predicted_total_cpu_cores:.3f} (sum capacities {total_cores_available:.2f})")
-
-                    # Call optimizer in capacity-aware mode (requires optimizer to accept node_capacities arg)
-                    try:
-                        optimal_nodes, action, cost_breakdown = self.cost_optimizer.optimize_node_count(
-                            predicted_load=predicted_total_cpu_cores,
-                            carbon_intensity=carbon_intensity,
-                            predicted_temp=temperature,
-                            current_nodes=current_nodes,
-                            min_nodes=1,
-                            max_nodes=int(os.getenv("MAX_NODES", "10")),
-                            target_cpu_util=float(os.getenv("TARGET_UTILIZATION", "0.75")),
-                            node_capacities=node_capacities  # pass topology to optimizer
-                        )
-                    except TypeError:
-                        # Fallback if optimizer signature doesn't support node_capacities yet
-                        logger.warning("Optimizer does not accept node_capacities parameter; falling back to legacy node-equivalent calculation")
-                        # Convert total cores into node-equivalents using average capacity
-                        avg_capacity = total_cores_available / max(1, current_nodes)
-                        predicted_node_equivalents = predicted_total_cpu_cores / avg_capacity
-                        optimal_nodes, action, cost_breakdown = self.cost_optimizer.optimize_node_count(
-                            predicted_load=predicted_node_equivalents,
-                            carbon_intensity=carbon_intensity,
-                            predicted_temp=temperature,
-                            current_nodes=current_nodes
-                        )
-                else:
-                    # Legacy behavior: predicted_load is 'node-equivalents' (cpu fraction * node count)
-                    predicted_load = cpu_pred * current_nodes
-                    logger.info(f"Predicted node-equivalents load: {predicted_load:.3f} (cpu_pred {cpu_pred:.3f} * current_nodes {current_nodes})")
-                    optimal_nodes, action, cost_breakdown = self.cost_optimizer.optimize_node_count(
-                        predicted_load=predicted_load,
-                        carbon_intensity=carbon_intensity,
-                        predicted_temp=temperature,
-                        current_nodes=current_nodes
-                    )
-
-                logger.info(f"💡 Recommendation: {action} to {optimal_nodes} nodes (current: {current_nodes})")
-
-                # 4) UPDATE PROMETHEUS METRICS (use .get() to avoid KeyError if optimizer returns unexpected keys)
+                # Update Prometheus metrics
                 PREDICTIONS_SERVED.inc()
                 PREDICTION_CPU.set(cpu_pred)
                 PREDICTION_MEMORY.set(mem_pred)
                 RECOMMENDED_NODES.set(optimal_nodes)
+                PREDICTION_CONFIDENCE.set(confidence)
 
-                # cost_breakdown normalized keys are expected to exist; use get() with fallback 0.0
-                COST_ENERGY.set(cost_breakdown.get('energy_cost', 0.0))
-                COST_THERMAL.set(cost_breakdown.get('thermal_cost', 0.0))
-                COST_CARBON.set(cost_breakdown.get('carbon_cost', 0.0))
-                COST_WAKEUP.set(cost_breakdown.get('wakeup_cost', 0.0))
-                COST_TOTAL.set(cost_breakdown.get('total_cost', 0.0))
+                logger.info(f"💡 Recommendation: {action} (current nodes: {current_nodes}, confidence: {confidence:.2f})")
 
-                # 5) Create cost_breakdown proto message safely
-                cost_msg = predictive_scaling_pb2.CostBreakdown(
-                    energy_cost=float(cost_breakdown.get('energy_cost', 0.0)),
-                    thermal_cost=float(cost_breakdown.get('thermal_cost', 0.0)),
-                    carbon_cost=float(cost_breakdown.get('carbon_cost', 0.0)),
-                    wakeup_cost=float(cost_breakdown.get('wakeup_cost', 0.0)),
-                    total_cost=float(cost_breakdown.get('total_cost', 0.0))
-                )
-
-                # Create and return the response (same as before)
+                # Create and return response
                 response = predictive_scaling_pb2.PredictionResponse(
                     predicted_cpu_usage=cpu_pred,
                     predicted_memory_usage=mem_pred,
                     recommended_nodes=optimal_nodes,
                     action=action,
-                    confidence=self.accuracy,
-                    cost_analysis=cost_msg
+                    confidence=confidence
                 )
 
                 RPC_REQUESTS.labels(method=method, status='success').inc()
                 return response
-                # ---------------------------------------------------------------------------
                 
             except Exception as e:
                 logger.error(f"❌ PredictScaling failed: {e}", exc_info=True)
                 RPC_REQUESTS.labels(method=method, status='error').inc()
                 context.abort(grpc.StatusCode.INTERNAL, str(e))
-    
-    def GetForecastWindow(self, request, context):
-        """Get forecast for a time window"""
-        method = 'GetForecastWindow'
-        
-        with RPC_LATENCY.labels(method=method).time():
-            try:
-                logger.info(f"📅 Received GetForecastWindow request: {request.start_time} to {request.end_time}")
-                
-                start_time = datetime.fromisoformat(request.start_time.replace('Z', '+00:00'))
-                end_time = datetime.fromisoformat(request.end_time.replace('Z', '+00:00'))
-                interval_minutes = request.interval_minutes or 60
-                
-                forecast_points = []
-                current_time = start_time
-                
-                while current_time <= end_time:
-                    features = pd.DataFrame([{
-                        'hour': current_time.hour,
-                        'day_of_week': current_time.weekday(),
-                        'is_weekend': 1 if current_time.weekday() >= 5 else 0,
-                        'is_business_hours': 1 if 9 <= current_time.hour <= 17 else 0,
-                        'cpu_lag_1': 0.5,
-                        'cpu_lag_2': 0.5,
-                        'cpu_lag_6': 0.5,
-                        'cpu_lag_24': 0.5,
-                        'mem_lag_1': 0.5,
-                        'mem_lag_2': 0.5,
-                        'mem_lag_6': 0.5,
-                        'mem_lag_24': 0.5,
-                        'cpu_ma_10': 0.5,
-                        'cpu_std_10': 0.05,
-                        'mem_ma_10': 0.5,
-                        'mem_std_10': 0.05,
-                    }])
-                    
-                    cpu_pred, mem_pred = self.model.predict(features)
-                    
-                    predicted_load = cpu_pred * 3
-                    recommended_nodes = max(1, min(5, int(predicted_load / 0.8)))
-                    
-                    point = predictive_scaling_pb2.PredictionPoint(
-                        timestamp=current_time.isoformat(),
-                        cpu_forecast=cpu_pred,
-                        memory_forecast=mem_pred,
-                        recommended_nodes=recommended_nodes,
-                        carbon_intensity=300.0
-                    )
-                    
-                    forecast_points.append(point)
-                    current_time += timedelta(minutes=interval_minutes)
-                
-                response = predictive_scaling_pb2.ForecastResponse(
-                    forecast=forecast_points,
-                    model_version=self.model_version
-                )
-                
-                logger.info(f"✅ Generated {len(forecast_points)} forecast points")
-                RPC_REQUESTS.labels(method=method, status='success').inc()
-                
-                return response
-                
-            except Exception as e:
-                logger.error(f"❌ GetForecastWindow failed: {e}", exc_info=True)
-                RPC_REQUESTS.labels(method=method, status='error').inc()
-                context.abort(grpc.StatusCode.INTERNAL, str(e))
-    
-    def TriggerRetrain(self, request, context):
-        """Manually trigger model retraining"""
-        method = 'TriggerRetrain'
-        
-        with RPC_LATENCY.labels(method=method).time():
-            try:
-                logger.info("🔄 Received TriggerRetrain request")
-                
-                import time
-                training_start = time.time()
-                
-                # Import training function
-                #from train import main as train_main
-                from train_mock import main as train_main
-                
-                result = train_main()
-                
-                training_duration = time.time() - training_start
-                
-                if result == 0:
-                    # Record training metrics
-                    TRAINING_DURATION.observe(training_duration)
-                    TRAINING_TIMESTAMP.set(time.time())
-                    
-                    # Reload model
-                    self._load_model()
-                    
-                    response = predictive_scaling_pb2.RetrainResponse(
-                        success=True,
-                        message=f"Model retrained successfully in {training_duration:.1f}s",
-                        new_accuracy=self.accuracy,
-                        model_version=self.model_version
-                    )
-                    
-                    logger.info(f"✅ Retraining successful (duration: {training_duration:.1f}s, new accuracy: {self.accuracy:.3f})")
-                    RPC_REQUESTS.labels(method=method, status='success').inc()
-                else:
-                    response = predictive_scaling_pb2.RetrainResponse(
-                        success=False,
-                        message="Training failed",
-                        new_accuracy=0.0,
-                        model_version=self.model_version
-                    )
-                    
-                    RPC_REQUESTS.labels(method=method, status='error').inc()
-                
-                return response
-                
-            except Exception as e:
-                logger.error(f"❌ TriggerRetrain failed: {e}", exc_info=True)
-                RPC_REQUESTS.labels(method=method, status='error').inc()
-                
-                return predictive_scaling_pb2.RetrainResponse(
-                    success=False,
-                    message=str(e),
-                    new_accuracy=0.0,
-                    model_version=self.model_version
-                )
-    
+
     def GetModelHealth(self, request, context):
         """Get model health and metrics"""
         method = 'GetModelHealth'

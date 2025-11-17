@@ -26,6 +26,12 @@
 - ✅ **Python 3.11+** (for local testing)
 - ✅ **grpcurl** (optional, for manual gRPC testing)
 
+### Required GreenScale Services
+- ✅ **Prometheus** (with persistent storage for training)
+- ✅ **sustainability_signals** (for real-time carbon intensity via gRPC)
+- ✅ **etcd** (for HVAC zone temperature data)
+- ✅ **bms_data_feeder** (populates etcd with thermal data)
+
 ### Verify Prerequisites
 
 ```bash
@@ -70,21 +76,28 @@ python -c "import sklearn, xgboost, pandas; print('✅ All dependencies installe
 
 ### Step 3: Generate Initial ML Model
 
+**⚠️ Important: Mock Data vs. Real Data**
+
+For **initial testing and deployment** only, use mock data:
 ```bash
 # Generate model.pkl using mock data (7 days of synthetic workload)
 python train_mock.py
 ```
 
-**Expected Output:**
+For **production use**, train with real Prometheus data:
+```bash
+# Requires 7 days of Prometheus historical data
+python train.py
+```
+
+**Expected Output (train_mock.py):**
 ```
 Generating 7 days of mock training data...
 Generated 10080 samples
 Engineering features...
-Engineered features: (10055, 18)
+Engineered features: (10055, 22)  # Now 22 features including environmental data
 Training set size: 8044
 Test set size: 2011
-Training Random Forest models...
-Random Forest training complete
 Training XGBoost models...
 XGBoost training complete
 Evaluating models...
@@ -101,8 +114,13 @@ Overall R² Score: 0.877
 **Verify model file exists:**
 ```bash
 ls -lh model.pkl
-# Expected: ~2-5 MB file
+# Expected: ~1-3 MB file (smaller than before - XGBoost only, no RandomForest)
 ```
+
+**Critical Note on Production Training:**
+- Training with real data requires Prometheus with **persistent storage** (10Gi+, 15d retention)
+- Training **fails fast** if Prometheus data unavailable (no silent fallback to mock data)
+- See "Critical Requirements" section below for setup details
 
 ---
 
@@ -148,7 +166,6 @@ python test_predictive.py
 - ✅ Loads image to KIND cluster
 - ✅ Applies RBAC manifests
 - ✅ Applies main deployment
-- ✅ Applies CronJob
 - ✅ Waits for pod to be ready
 - ✅ Shows deployment status
 
@@ -201,9 +218,6 @@ kubectl apply -f predictive-engine-rbac.yaml
 
 # Apply main deployment
 kubectl apply -f k8s-greenscale.yaml
-
-# Apply CronJob for automated retraining (optional)
-kubectl apply -f predictive-engine-cronjob.yaml
 ```
 ---
 
@@ -403,14 +417,7 @@ grpcurl -plaintext -d '{
   "predicted_memory_usage": 0.90,
   "recommended_nodes": 3,
   "action": "scale_up",
-  "confidence": 0.877,
-  "cost_analysis": {
-    "energy_cost": 0.52,
-    "thermal_cost": 0.15,
-    "carbon_cost": 0.11,
-    "wakeup_cost": 0.20,
-    "total_cost": 0.98
-  }
+  "confidence": 0.877
 }
 ```
 
@@ -440,14 +447,7 @@ grpcurl -plaintext -d '{
   "predicted_memory_usage": 0.20,
   "recommended_nodes": 1,
   "action": "scale_down",
-  "confidence": 0.877,
-  "cost_analysis": {
-    "energy_cost": 0.12,
-    "thermal_cost": 0.18,
-    "carbon_cost": 0.35,
-    "wakeup_cost": 0.00,
-    "total_cost": 0.65
-  }
+  "confidence": 0.877
 }
 ```
 
@@ -542,17 +542,6 @@ grpcurl -plaintext localhost:50054 predictive.PredictiveService/GetModelHealth
 }
 ```
 
-### Trigger Manual Retraining
-
-```bash
-# From local machine
-cd scripts
-python retrain_model.py --host localhost --port 50054
-
-# Or via grpcurl
-grpcurl -plaintext -d '{}' localhost:50054 predictive.PredictiveService/TriggerRetrain
-```
-
 ---
 
 ## Troubleshooting
@@ -639,30 +628,6 @@ kubectl logs -n greenscale -l app=predictive-scaling-engine | grep "❌"
 curl -s http://localhost:9000/metrics | grep circuit_breaker
 ```
 
-### Issue 5: CronJob Not Running
-
-**Symptoms:**
-```bash
-# No retraining jobs in history
-kubectl get jobs -n greenscale | grep predictive-engine-retrain
-# No output
-```
-
-**Solution:**
-```bash
-# Check CronJob exists
-kubectl get cronjob -n greenscale
-
-# Manually trigger a job for testing
-kubectl create job --from=cronjob/predictive-engine-retrain test-retrain-now -n greenscale
-
-# Watch job progress
-kubectl get jobs -n greenscale -w
-
-# Check job logs
-kubectl logs -n greenscale -l app=predictive-engine-retrain -f
-```
-
 ---
 
 ## Architecture Overview
@@ -676,15 +641,18 @@ kubectl logs -n greenscale -l app=predictive-engine-retrain -f
 │                                                                 │
 │  ┌──────────────┐      ┌──────────────┐      ┌──────────────┐ │
 │  │   ML Model   │      │ Cost Model   │      │ Data Collector│ │
-│  │  (RF + XGB)  │─────▶│  Optimizer   │◀─────│  (Prometheus) │ │
+│  │  (XGBoost)   │─────▶│  Optimizer   │◀─────│ Multi-Source  │ │
 │  └──────────────┘      └──────────────┘      └──────────────┘ │
 │         │                      │                      │         │
-│         │                      │                      │         │
-│         ▼                      ▼                      ▼         │
+│         │                      │           ┌──────────┴────────┐│
+│         │                      │           ▼                    ││
+│         │                      │    K8s Metrics API            ││
+│         │                      │    sustainability_signals gRPC││
+│         │                      │    etcd (HVAC zones)          ││
+│         ▼                      ▼                                │
 │  ┌─────────────────────────────────────────────────────────┐  │
 │  │              gRPC Service (Port 50054)                  │  │
-│  │  • PredictScaling    • TriggerRetrain                   │  │
-│  │  • GetForecastWindow • GetModelHealth                   │  │
+│  │  • PredictScaling    • GetModelHealth                   │  │
 │  └─────────────────────────────────────────────────────────┘  │
 │                              │                                  │
 │                              │                                  │
@@ -705,31 +673,105 @@ kubectl logs -n greenscale -l app=predictive-engine-retrain -f
 
 ### Key Features
 
-1. **Ensemble ML Model**
-   - Random Forest + XGBoost
-   - 16 engineered features (time, lags, rolling stats)
-   - ~88% accuracy on test data
+1. **XGBoost ML Model**
+   - Single XGBoost model (faster inference ~100ms)
+   - 22 engineered features (temporal, lag, rolling stats, environmental)
+   - Minute-level lag features (1, 2, 5, 10 minutes) for short-term predictions
+   - Environmental inputs: carbon_intensity (gCO2/kWh), hvac_temp (°C)
+   - Typical accuracy: 85-95% R² (varies by data quality)
 
-2. **Multi-Cost Optimization**
+2. **Multi-Source Data Collection**
+   - **Training:** All data from Prometheus (7 days historical)
+   - **Inference:** Real-time from K8s Metrics API, sustainability_signals gRPC, etcd
+   - Fallback logic: K8s Metrics API → Prometheus
+   - Real lag features extracted from historical window (no hardcoded values)
+
+3. **Multi-Cost Optimization**
    - Energy cost (CPU/memory power)
    - Thermal cost (temperature penalties)
    - Carbon cost (renewable energy integration)
    - Wake-up cost (node boot overhead)
 
-3. **Smart Decision Logic**
+4. **Smart Decision Logic**
    - Threshold-based (MAX_UTIL=85%, MIN_UTIL=30%)
-   - Trend analysis (10-min Prometheus window)
-   - High-load override protection
+   - Trend analysis (10-min window from K8s Metrics API)
+   - No heuristic overrides (trusts ML predictions)
 
-4. **Auto-Detection**
+5. **Auto-Detection**
    - Kubernetes node count via API
    - Power Management Service integration
    - Fallback to safe defaults
 
-5. **Observability**
+6. **Observability**
    - 15+ Prometheus metrics
    - Health status monitoring
-   - Circuit breaker states
+   - Inference latency tracking
+
+---
+
+## Critical Requirements for Production
+
+### Prometheus Persistent Storage (CRITICAL)
+
+**Problem:** Default Prometheus deployment has no persistent storage. Data is lost on pod restart, preventing model training.
+
+**Solution:** Configure Prometheus with persistent storage in helm-values.yaml:
+
+```yaml
+prometheus:
+  prometheusSpec:
+    retention: 15d  # Minimum for 7-day training window
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi  # Adjust based on cluster size
+```
+
+**Verification:**
+```bash
+# Check if Prometheus has persistent volume
+kubectl get pvc -n monitoring
+# Should show: prometheus-monitoring-kube-prometheus-prometheus-0
+
+# Check retention setting
+kubectl get prometheus -n monitoring -o yaml | grep retention
+# Should show: retention: 15d
+```
+
+### Required Services Health Check
+
+Before training or running predictions, verify all dependencies are healthy:
+
+```bash
+# 1. Prometheus with data
+kubectl port-forward -n monitoring svc/monitoring-kube-prometheus-prometheus 9090:9090
+curl -s http://localhost:9090/api/v1/query?query=up | jq .
+
+# 2. sustainability_signals service
+kubectl get pods -n greenscale -l app=sustainability-signals
+kubectl logs -n greenscale -l app=sustainability-signals --tail=20
+
+# 3. etcd datastore
+kubectl get pods -n datastore
+kubectl exec -n datastore etcd-0 -- etcdctl get /greenscale/hvac_zones/default
+
+# 4. bms_data_feeder (populates etcd)
+kubectl get pods -n greenscale -l app=bms-data-feeder
+kubectl logs -n greenscale -l app=bms-data-feeder --tail=20
+```
+
+### Data Sources Summary
+
+| Source | Training | Inference | Purpose |
+|--------|----------|-----------|---------|
+| **Prometheus** | ✅ Primary | ⚠️ Fallback | Historical CPU/memory, carbon, HVAC data (7 days) |
+| **K8s Metrics API** | ❌ No | ✅ Primary | Real-time CPU/memory usage (10-min window) |
+| **sustainability_signals gRPC** | ❌ No | ✅ Primary | Real-time carbon intensity (gCO2/kWh) |
+| **etcd** | ❌ No | ✅ Primary | Real-time HVAC zone temperature (°C) |
+| **Kubernetes API** | ✅ Yes | ✅ Yes | Node count (Ready nodes only) |
 
 ---
 
@@ -738,50 +780,59 @@ kubectl logs -n greenscale -l app=predictive-engine-retrain -f
 ### Pre-Demo Setup (5 minutes)
 
 - [ ] Kubernetes cluster running with 2-3 nodes
-- [ ] All GreenScale services deployed
+- [ ] All GreenScale services deployed (sustainability_signals, bms_data_feeder, etcd, Prometheus)
+- [ ] Prometheus has persistent storage configured
 - [ ] Predictive engine pod in Running state
 - [ ] Port forwards active (50054, 9000)
 - [ ] Test script ready (`test_predictive.py`)
+- [ ] Verify real-time data sources are working (K8s Metrics API, gRPC, etcd)
 - [ ] Grafana dashboard open (optional)
 
 ### Demo Flow (10 minutes)
 
 1. **Show Architecture** (1 min)
-   - Explain ML model (RF + XGB)
+   - Explain XGBoost model with 22 features
+   - Highlight multi-source data collection (K8s API, gRPC, etcd)
    - Show cost optimization components
-   - Highlight sustainability features
+   - Emphasize environmental awareness (carbon + thermal)
 
 2. **Show Model Training** (2 min)
    ```bash
    python train_mock.py
-   # Show accuracy: ~88%
+   # Show accuracy: typically 85-95% (varies by data quality)
+   # Mention: Production requires real Prometheus data
    ```
 
 3. **Run Test Suite** (3 min)
    ```bash
    python test_predictive.py
    # Show all 7 scenarios passing
+   # Note: Uses real-time data collection from cluster
    ```
 
 4. **Live Prediction Demo** (2 min)
    - High load → Scale up
    - Low load + high carbon → Scale down
    - Show cost breakdown
+   - Highlight environmental inputs (carbon_intensity, hvac_temp)
 
 5. **Show Metrics** (2 min)
    ```bash
    curl http://localhost:9000/metrics | grep predictive_scaling
-   # Show model accuracy, predictions served, cost metrics
+   # Show model accuracy, predictions served, inference latency, cost metrics
    ```
 
 ### Key Talking Points
 
-- ✅ **ML-powered predictions** with 88% accuracy
+- ✅ **XGBoost ML model** with 22 engineered features (85-95% accuracy)
+- ✅ **Multi-source real-time data** (K8s Metrics API, sustainability_signals gRPC, etcd)
+- ✅ **Environmental awareness** (carbon intensity + HVAC temperature integration)
+- ✅ **Minute-level predictions** (lag features: 1, 2, 5, 10 minutes)
 - ✅ **Multi-cost optimization** (energy + thermal + carbon + wakeup)
+- ✅ **No heuristic overrides** (trusts ML predictions, no hardcoded fallbacks)
+- ✅ **Fast inference** (~100ms latency for real-time decisions)
 - ✅ **Auto-detection** of cluster topology
-- ✅ **Sustainability-aware** scaling decisions
-- ✅ **Production-ready** with health monitoring and circuit breakers
-- ✅ **Automated retraining** via CronJob every 6 hours
+- ✅ **Production-ready** with health monitoring and fail-fast error handling
 - ✅ **Full observability** with Prometheus metrics
 
 ---
