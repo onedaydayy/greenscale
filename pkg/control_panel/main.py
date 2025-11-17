@@ -492,6 +492,88 @@ async def delete_customer_workload(pod_name: str):
         )
 
 
+@app.post("/api/nodes/{node_name}/untaint", tags=["API"])
+async def untaint_node(node_name: str):
+    """Remove consolidation cooldown taint from a node.
+
+    Args:
+        node_name: Node name to untaint
+
+    Returns:
+        Success message
+    """
+    try:
+        import subprocess
+
+        # Use kubectl directly (simpler and more reliable)
+        kubeconfig = os.getenv("KUBECONFIG", "k3s-kubeconfig.yaml")
+        result = subprocess.run(
+            [
+                "kubectl", "--kubeconfig", kubeconfig,
+                "taint", "node", node_name,
+                "greenscale.io/consolidation-cooldown:NoSchedule-"
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10
+        )
+
+        if result.returncode == 0:
+            logger.info(f"[Control Panel] Removed cooldown taint from {node_name}")
+            return {"status": "success", "message": f"Removed cooldown taint from {node_name}"}
+        elif "not found" in result.stderr.lower():
+            return {"status": "success", "message": f"Node {node_name} has no cooldown taint"}
+        else:
+            raise Exception(f"kubectl taint failed: {result.stderr}")
+
+    except Exception as e:
+        logger.error(f"[Control Panel] Failed to untaint node {node_name}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to untaint node: {str(e)}"
+        )
+
+
+@app.post("/api/nodes/{node_name}/power-off", tags=["API"])
+async def power_off_node(node_name: str):
+    """Force power off a node via Power Management Service.
+
+    Args:
+        node_name: Node name to power off
+
+    Returns:
+        Success message
+    """
+    try:
+        import httpx
+
+        # Call Power Management Service
+        # Default to localhost:8080 since control panel runs on host
+        pms_url = os.getenv("POWER_MANAGEMENT_SERVICE_URL", "http://localhost:8080")
+
+        async with httpx.AsyncClient(timeout=30.0) as http_client:
+            response = await http_client.post(f"{pms_url}/nodes/{node_name}/power-off")
+            response.raise_for_status()
+            result = response.json()
+
+            logger.info(f"[Control Panel] Powered off node {node_name} via PMS")
+            return {
+                "status": "success",
+                "message": f"Node {node_name} powered off",
+                "pms_response": result
+            }
+
+    except httpx.HTTPError as e:
+        logger.error(f"[Control Panel] Failed to power off node {node_name}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to power off node via PMS: {str(e)}"
+        )
+    except Exception as e:
+        logger.error(f"[Control Panel] Failed to power off node {node_name}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to power off node: {str(e)}"
+        )
+
+
 if __name__ == "__main__":
     import uvicorn
 

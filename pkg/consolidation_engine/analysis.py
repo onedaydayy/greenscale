@@ -173,6 +173,101 @@ def query_ml_prediction(
 # CONSOLIDATION DECISION LOGIC
 # ============================================================================
 
+def check_consolidation_feasibility(
+    nodes_to_evacuate: List[str],
+    node_metrics: Dict[str, Dict[str, float]]
+) -> Tuple[bool, str]:
+    """Check if consolidation is feasible by verifying remaining cluster has capacity.
+
+    This prevents the critical bug where pods get obliterated because the
+    consolidation engine evacuates nodes without checking if there's actually
+    room elsewhere in the cluster.
+
+    Args:
+        nodes_to_evacuate: List of node IDs that would be evacuated
+        node_metrics: Dictionary mapping node_id to metrics including:
+            - 'cpu': CPU utilization ratio (0-1)
+            - 'memory': Memory utilization ratio (0-1)
+            - 'cpu_capacity': Total CPU cores
+            - 'memory_capacity': Total memory GB
+            - 'cpu_requested': Requested CPU cores
+            - 'memory_requested': Requested memory GB
+
+    Returns:
+        Tuple of (is_feasible: bool, reason: str)
+    """
+    if not nodes_to_evacuate or not node_metrics:
+        return True, "No nodes to evacuate"
+
+    # Calculate workload being evacuated (sum of requests on nodes_to_evacuate)
+    total_evac_cpu = 0.0
+    total_evac_mem = 0.0
+
+    for node_id in nodes_to_evacuate:
+        if node_id in node_metrics:
+            metrics = node_metrics[node_id]
+            total_evac_cpu += metrics.get('cpu_requested', 0.0)
+            total_evac_mem += metrics.get('memory_requested', 0.0)
+
+    # Calculate available capacity on remaining nodes (NOT being evacuated)
+    remaining_nodes = [nid for nid in node_metrics.keys() if nid not in nodes_to_evacuate]
+
+    if not remaining_nodes:
+        return False, f"No remaining nodes after evacuating {nodes_to_evacuate}"
+
+    # CRITICAL: Check if at least ONE remaining node has BOTH CPU AND memory available
+    # Kubernetes schedules pods to individual nodes, not across the cluster
+    # A pod needs BOTH resources on the SAME node
+    SAFETY_MARGIN = 0.10
+
+    can_fit = False
+    best_node = None
+    best_cpu_avail = 0.0
+    best_mem_avail = 0.0
+
+    for node_id in remaining_nodes:
+        metrics = node_metrics[node_id]
+        cpu_capacity = metrics.get('cpu_capacity', 0.0)
+        mem_capacity = metrics.get('memory_capacity', 0.0)
+        cpu_used = metrics.get('cpu_requested', 0.0)
+        mem_used = metrics.get('memory_requested', 0.0)
+
+        # Calculate available resources on this specific node
+        cpu_available = cpu_capacity - cpu_used
+        mem_available = mem_capacity - mem_used
+
+        # Apply safety margin
+        safe_cpu = cpu_available * (1 - SAFETY_MARGIN)
+        safe_mem = mem_available * (1 - SAFETY_MARGIN)
+
+        # Check if THIS node can fit the evacuated workload
+        if total_evac_cpu <= safe_cpu and total_evac_mem <= safe_mem:
+            can_fit = True
+            best_node = node_id
+            best_cpu_avail = safe_cpu
+            best_mem_avail = safe_mem
+            break  # Found a node that can fit, we're done
+
+        # Track best node for error reporting
+        if cpu_available + mem_available > best_cpu_avail + best_mem_avail:
+            best_node = node_id
+            best_cpu_avail = safe_cpu
+            best_mem_avail = safe_mem
+
+    if can_fit:
+        return True, (
+            f"Feasible: evacuating {total_evac_cpu:.2f}CPU/{total_evac_mem:.2f}GB "
+            f"can fit on node {best_node} with {best_cpu_avail:.2f}CPU/{best_mem_avail:.2f}GB available "
+            f"(after 10% safety margin)"
+        )
+    else:
+        return False, (
+            f"Would need {total_evac_cpu:.2f}CPU/{total_evac_mem:.2f}GB on a SINGLE node, "
+            f"but no remaining node has both resources. Best node {best_node} has "
+            f"{best_cpu_avail:.2f}CPU/{best_mem_avail:.2f}GB available (after 10% safety margin)"
+        )
+
+
 def analyze_consolidation_opportunities(
     node_metrics: Dict[str, Dict[str, float]],
     carbon_intensity: float,
@@ -196,38 +291,33 @@ def analyze_consolidation_opportunities(
 
     thresholds = get_utilization_thresholds()
 
-    # Categorize nodes by utilization
+    # Categorize ALL nodes by utilization (including reserved nodes)
     low_util_nodes, medium_util_nodes, high_util_nodes = categorize_nodes(node_metrics)
 
-    # Filter out nodes hosting reserved namespaces (GreenScale, monitoring, datastore)
-    # These nodes should NEVER be consolidated to protect critical infrastructure
+    # CRITICAL: Reserved nodes (hosting system pods) can NEVER be shut down
+    # But they CAN be used as targets to receive evacuated workloads
     reserved_nodes = get_nodes_hosting_reserved_namespaces()
 
+    # Separate nodes into evacuation candidates (can shut down) vs targets (can receive workloads)
+    # Evacuation candidates: Customer nodes only (NOT in reserved_nodes, AND node must be Ready)
+    # Potential targets: ALL nodes (reserved + customer)
+
+    # Filter reserved nodes AND NotReady nodes from evacuation candidates
+    # NotReady nodes are already powered down, can't evacuate them again!
+    evacuable_low = [(n, u) for n, u in low_util_nodes
+                     if n not in reserved_nodes and node_metrics[n].get('node_ready', True)]
+    evacuable_medium = [(n, u) for n, u in medium_util_nodes
+                        if n not in reserved_nodes and node_metrics[n].get('node_ready', True)]
+    evacuable_high = [(n, u) for n, u in high_util_nodes
+                      if n not in reserved_nodes and node_metrics[n].get('node_ready', True)]
+
     if reserved_nodes:
-        # Remove reserved nodes from all utilization categories
-        original_low_count = len(low_util_nodes)
-        original_medium_count = len(medium_util_nodes)
-        original_high_count = len(high_util_nodes)
-
-        low_util_nodes = [(n, u) for n, u in low_util_nodes if n not in reserved_nodes]
-        medium_util_nodes = [(n, u) for n, u in medium_util_nodes if n not in reserved_nodes]
-        high_util_nodes = [(n, u) for n, u in high_util_nodes if n not in reserved_nodes]
-
-        filtered_count = (
-            (original_low_count - len(low_util_nodes)) +
-            (original_medium_count - len(medium_util_nodes)) +
-            (original_high_count - len(high_util_nodes))
+        logging.info(
+            f"Reserved nodes (never shut down, can receive workloads): {sorted(reserved_nodes)}. "
+            f"Customer nodes eligible for evacuation: {len(evacuable_low)} low-util, "
+            f"{len(evacuable_medium)} medium-util, {len(evacuable_high)} high-util"
         )
-
-        if filtered_count > 0:
-            logging.info(
-                f"Filtered {filtered_count} nodes hosting reserved namespaces: {sorted(reserved_nodes)}. "
-                f"Available for consolidation: {len(low_util_nodes)} low-util, "
-                f"{len(medium_util_nodes)} medium-util, {len(high_util_nodes)} high-util"
-            )
-            NODES_FILTERED_RESERVED.set(filtered_count)
-        else:
-            NODES_FILTERED_RESERVED.set(0)
+        NODES_FILTERED_RESERVED.set(len(reserved_nodes))
     else:
         NODES_FILTERED_RESERVED.set(0)
 
@@ -249,27 +339,90 @@ def analyze_consolidation_opportunities(
         CONSOLIDATION_MODE.labels(mode="aggressive").set(1)
         CONSOLIDATION_MODE.labels(mode="normal").set(0)
 
-        if low_util_nodes:
-            # Prefer low utilization nodes
-            nodes_to_consolidate = [node for node, _ in low_util_nodes]
-            target_nodes = [node for node, _ in medium_util_nodes[:len(medium_util_nodes)//2]]
-        elif len(medium_util_nodes) >= 2:
-            # If no low nodes, consolidate lowest medium nodes
-            medium_util_nodes_sorted = sorted(medium_util_nodes, key=lambda x: x[1])
-            nodes_to_consolidate = [node for node, _ in medium_util_nodes_sorted[:1]]
-            target_nodes = [node for node, _ in medium_util_nodes_sorted[1:2]]
+        # Strategy: Evacuate low-util nodes incrementally for maximum energy savings
+        # Evacuate one at a time so other customer nodes can be targets
+        if evacuable_low:
+            # ANTI-THRASHING LOGIC: Use stable "anchor node" to prevent moving workloads back and forth
+            # Sort by node name (lexicographically) - lower names are preferred consolidation targets
+            # This creates a deterministic hierarchy: always consolidate TO earlier-named nodes
+            evacuable_low_sorted = sorted(evacuable_low, key=lambda x: x[0])  # Sort by node name
+
+            # OPTIMIZATION: If ALL customer nodes are idle (no customer workloads), evacuate ALL of them
+            # Check if any customer nodes have actual customer pods (not just DaemonSets/system pods)
+            customer_nodes_with_pods = []
+            for node_id in node_metrics.keys():
+                if node_id not in reserved_nodes and node_metrics[node_id].get('node_ready', True):
+                    # Check if this customer node has any non-system pods
+                    # The pod count metric includes DaemonSets, so we need to check actual workloads
+                    # For now, use a heuristic: if ALL customer nodes are low-util, they're likely empty
+                    pass  # Will check below
+
+            # If we have multiple low-util customer nodes and they're all idle, evacuate ALL
+            # Otherwise, use anchor node logic to prevent thrashing
+            if len(evacuable_low) > 1:
+                # Check total workload: if all customer nodes are at minimum utilization (~2.5% from DaemonSets only),
+                # it means NO customer workloads exist - evacuate all customer nodes
+                max_customer_util = max(util for _, util in evacuable_low)
+
+                # If max utilization is very low (< 5%), assume no customer workloads - evacuate all
+                if max_customer_util < 5.0:
+                    nodes_to_consolidate = [node for node, _ in evacuable_low_sorted]  # Evacuate ALL
+                    logging.info(
+                        f"Aggressive mode: All {len(evacuable_low)} customer nodes are idle "
+                        f"(max util {max_customer_util:.1f}%), evacuating ALL to core nodes"
+                    )
+                else:
+                    # There are actual workloads - use anchor logic to prevent thrashing
+                    nodes_to_consolidate = [evacuable_low_sorted[1][0]]  # Evacuate 2nd node to 1st (anchor)
+                    anchor_node = evacuable_low_sorted[0][0]
+                    logging.info(
+                        f"Aggressive mode: Using {anchor_node} as stable anchor (never evacuate). "
+                        f"Evacuating {nodes_to_consolidate} to consolidate workloads "
+                        f"(out of {len(evacuable_low)} low-util nodes)"
+                    )
+            else:
+                # Only one low-util node - evacuate it to core nodes if possible
+                nodes_to_consolidate = [evacuable_low_sorted[0][0]]
+                logging.info(
+                    f"Aggressive mode: Evacuating only low-util node {nodes_to_consolidate} "
+                    f"(will consolidate to core nodes)"
+                )
+
+            target_nodes = []  # Let k8s scheduler decide (could be other customers OR reserved nodes)
+        elif evacuable_medium:
+            # If no low-util customers, try evacuating lowest medium-util customer
+            evacuable_medium_sorted = sorted(evacuable_medium, key=lambda x: x[1])
+            nodes_to_consolidate = [node for node, _ in evacuable_medium_sorted[:1]]
+            target_nodes = []
             logging.info(
-                f"Aggressive mode: Consolidating medium nodes {nodes_to_consolidate} to {target_nodes}"
+                f"Aggressive mode: Evacuating lowest medium-util customer node {nodes_to_consolidate}"
             )
     else:
         # Normal consolidation for underutilized nodes
         CONSOLIDATION_MODE.labels(mode="aggressive").set(0)
         CONSOLIDATION_MODE.labels(mode="normal").set(1)
 
-        if len(low_util_nodes) >= 2:
-            # Consolidate lowest utilized nodes
-            nodes_to_consolidate = [node for node, _ in low_util_nodes[:len(low_util_nodes)//2]]
-            target_nodes = [node for node, _ in medium_util_nodes[:len(nodes_to_consolidate)]]
+        if evacuable_low:
+            # Normal mode: evacuate one low-util node at a time (more conservative than aggressive)
+            # Use same anchor node logic to prevent thrashing
+            evacuable_low_sorted = sorted(evacuable_low, key=lambda x: x[0])  # Sort by node name
+
+            # Skip the first node (anchor) unless it's the ONLY one running
+            if len(evacuable_low) > 1:
+                nodes_to_consolidate = [evacuable_low_sorted[1][0]]  # Evacuate 2nd node to 1st (anchor)
+                anchor_node = evacuable_low_sorted[0][0]
+                logging.info(
+                    f"Normal mode: Using {anchor_node} as stable anchor. "
+                    f"Evacuating {nodes_to_consolidate} (out of {len(evacuable_low)} low-util nodes)"
+                )
+            else:
+                # Only one low-util node - evacuate it to core nodes if possible
+                nodes_to_consolidate = [evacuable_low_sorted[0][0]]
+                logging.info(
+                    f"Normal mode: Evacuating only low-util node {nodes_to_consolidate}"
+                )
+
+            target_nodes = []  # Let k8s scheduler decide
 
     # Query ML prediction and apply overrides
     prediction = query_ml_prediction(node_metrics, carbon_intensity, temperature)
@@ -289,5 +442,23 @@ def analyze_consolidation_opportunities(
                 "🤖 ML confirms scale-down opportunity - enabling aggressive consolidation"
             )
             ML_OVERRIDES.labels(action="scale_down").inc()
+
+    # CRITICAL: Capacity feasibility check before consolidating
+    # Verify remaining cluster can actually accept evacuated workloads
+    if nodes_to_consolidate:
+        feasible, reason = check_consolidation_feasibility(
+            nodes_to_consolidate,
+            node_metrics
+        )
+
+        if not feasible:
+            logging.warning(
+                f"Consolidation NOT feasible: {reason}. "
+                f"Would evacuate {nodes_to_consolidate} but remaining cluster lacks capacity. "
+                f"Aborting to prevent pod obliteration."
+            )
+            return [], []  # Abort consolidation
+        else:
+            logging.info(f"✓ Consolidation feasibility check passed: {reason}")
 
     return nodes_to_consolidate, target_nodes

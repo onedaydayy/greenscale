@@ -200,23 +200,27 @@ public class CliMultipassProvider : IMultipassProvider
                     var json = JsonDocument.Parse(result.Output);
                     var listArray = json.RootElement.GetProperty("list");
 
+                    var vmIndex = 0;
                     foreach (var vm in listArray.EnumerateArray())
                     {
-                        var vmInfo = new MultipassVmInfo
+                        try
                         {
-                            Name = vm.GetProperty("name").GetString() ?? string.Empty,
-                            State = vm.GetProperty("state").GetString() ?? string.Empty,
-                            Ipv4 = vm.TryGetProperty("ipv4", out var ipv4)
-                                ? (ipv4.ValueKind == JsonValueKind.Array && ipv4.GetArrayLength() > 0
-                                    ? ipv4[0].GetString()
-                                    : ipv4.GetString()) ?? string.Empty
-                                : string.Empty,
-                            Image = vm.TryGetProperty("release", out var release)
-                                ? release.GetString() ?? string.Empty
-                                : string.Empty
-                        };
+                            var vmInfo = new MultipassVmInfo
+                            {
+                                Name = ExtractStringProperty(vm, "name", vmIndex),
+                                State = ExtractStringProperty(vm, "state", vmIndex),
+                                Ipv4 = ExtractStringProperty(vm, "ipv4", vmIndex),
+                                Image = ExtractStringProperty(vm, "release", vmIndex)
+                            };
 
-                        vmList.Add(vmInfo);
+                            vmList.Add(vmInfo);
+                        }
+                        catch (Exception vmEx)
+                        {
+                            _logger.LogError(vmEx, "Failed to parse VM #{Index}: {VmJson}", vmIndex, vm.GetRawText());
+                            throw;
+                        }
+                        vmIndex++;
                     }
 
                     return MultipassResult<List<MultipassVmInfo>>.Ok(
@@ -401,6 +405,58 @@ public class CliMultipassProvider : IMultipassProvider
             _logger.LogDebug("Error: {Error}", error);
 
         return (process.ExitCode, output, error);
+    }
+
+    /// <summary>
+    /// Extract a string property from a JSON element, handling both string and array values.
+    /// </summary>
+    private string ExtractStringProperty(JsonElement element, string propertyName, int vmIndex)
+    {
+        try
+        {
+            if (!element.TryGetProperty(propertyName, out var property))
+            {
+                return string.Empty;
+            }
+
+            // Handle string value
+            if (property.ValueKind == JsonValueKind.String)
+            {
+                return property.GetString() ?? string.Empty;
+            }
+
+            // Handle array value - take first element if available
+            if (property.ValueKind == JsonValueKind.Array)
+            {
+                var arrayLength = property.GetArrayLength();
+
+                if (arrayLength == 0)
+                {
+                    return string.Empty;
+                }
+
+                var firstElement = property[0];
+
+                if (firstElement.ValueKind == JsonValueKind.String)
+                {
+                    return firstElement.GetString() ?? string.Empty;
+                }
+
+                _logger.LogWarning("VM #{Index}: Property '{Property}' array element is not a string (type: {Type})",
+                    vmIndex, propertyName, firstElement.ValueKind);
+                return string.Empty;
+            }
+
+            _logger.LogWarning("VM #{Index}: Property '{Property}' has unexpected type {Type}",
+                vmIndex, propertyName, property.ValueKind);
+            return string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "VM #{Index}: Error extracting property '{Property}'",
+                vmIndex, propertyName);
+            throw;
+        }
     }
 
     /// <summary>

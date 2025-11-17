@@ -170,48 +170,70 @@ if [[ "$BUILD_IMAGES" == "true" ]]; then
     echo "   Using: $COMPOSE_CMD"
     echo ""
 
-    # Build core services with docker compose
+    # Build core services with docker compose (parallel)
     if [[ "$NO_CACHE" == "true" ]]; then
-        echo "   Building core services (no cache)..."
-        $COMPOSE_CMD build --no-cache
+        echo "   Building core services (no cache, parallel builds)..."
+        $COMPOSE_CMD build --no-cache --parallel
     else
-        echo "   Building core services..."
-        $COMPOSE_CMD build
+        echo "   Building core services (parallel builds)..."
+        $COMPOSE_CMD build --parallel
     fi
 
     echo "   ✅ Core services built"
     echo ""
 
-    # Build controller (not in docker-compose)
-    echo "   Building greenscale-controller..."
-    if [[ "$NO_CACHE" == "true" ]]; then
-        $DOCKER_BIN build --no-cache -t greenscale/controller:dev ./cmd/greenscale-controller
-    else
-        $DOCKER_BIN build -t greenscale/controller:dev ./cmd/greenscale-controller
-    fi
-    echo "   ✅ Controller built"
-    echo ""
+    # Build standalone services in parallel
+    echo "   Building standalone services (parallel builds)..."
 
-    # Build BMS data feeder (not in docker-compose)
-    echo "   Building bms-data-feeder..."
+    CACHE_FLAG=""
     if [[ "$NO_CACHE" == "true" ]]; then
-        $DOCKER_BIN build --no-cache -t greenscale/bms-data-feeder:dev ./pkg/bms_data_feeder
-    else
-        $DOCKER_BIN build -t greenscale/bms-data-feeder:dev ./pkg/bms_data_feeder
+        CACHE_FLAG="--no-cache"
     fi
-    echo "   ✅ BMS data feeder built"
-    echo ""
 
-    # Build predictive scaling engine (not in docker-compose)
-    echo "   Building predictive-scaling-engine..."
-    if [[ "$NO_CACHE" == "true" ]]; then
-        $DOCKER_BIN build --no-cache -t greenscale/predictive-scaling-engine:dev ./pkg/predictive_scaling_engine
-    else
-        $DOCKER_BIN build -t greenscale/predictive-scaling-engine:dev ./pkg/predictive_scaling_engine
+    # Launch all builds in parallel
+    {
+        echo "     Building greenscale-controller..." >&2
+        $DOCKER_BIN build $CACHE_FLAG -t greenscale/controller:dev ./cmd/greenscale-controller > /tmp/controller-build.log 2>&1
+        echo "     ✅ Controller built" >&2
+    } &
+    pid_controller=$!
+
+    {
+        echo "     Building bms-data-feeder..." >&2
+        $DOCKER_BIN build $CACHE_FLAG -t greenscale/bms-data-feeder:dev ./pkg/bms_data_feeder > /tmp/bms-build.log 2>&1
+        echo "     ✅ BMS data feeder built" >&2
+    } &
+    pid_bms=$!
+
+    {
+        echo "     Building predictive-scaling-engine..." >&2
+        $DOCKER_BIN build $CACHE_FLAG -t greenscale/predictive-scaling-engine:dev ./pkg/predictive_scaling_engine > /tmp/predictive-build.log 2>&1
+        echo "     ✅ Predictive scaling engine built" >&2
+    } &
+    pid_predictive=$!
+
+    # Wait for all builds and check exit codes
+    failed=false
+    if ! wait $pid_controller; then
+        echo "     ❌ Controller build failed! See /tmp/controller-build.log"
+        failed=true
     fi
-    echo "   ✅ Predictive scaling engine built"
-    echo ""
+    if ! wait $pid_bms; then
+        echo "     ❌ BMS data feeder build failed! See /tmp/bms-build.log"
+        failed=true
+    fi
+    if ! wait $pid_predictive; then
+        echo "     ❌ Predictive scaling engine build failed! See /tmp/predictive-build.log"
+        failed=true
+    fi
 
+    if [[ "$failed" == "true" ]]; then
+        echo ""
+        echo "❌ One or more standalone builds failed. Check logs above."
+        exit 1
+    fi
+
+    echo ""
     echo "   ✅ All images built successfully"
     echo ""
 else
@@ -219,16 +241,21 @@ else
     echo ""
 fi
 
-echo "📦 Step 1/4: Saving Docker images to tar files..."
-$DOCKER_BIN save greenscale/decision-engine:dev -o decision-engine.tar
-$DOCKER_BIN save greenscale/consolidation-engine:dev -o consolidation-engine.tar
-$DOCKER_BIN save greenscale/sustainability-signals:dev -o sustainability-signals.tar
-$DOCKER_BIN save greenscale/power-management-service:dev -o power-management-service.tar
-$DOCKER_BIN save greenscale/power-monitor:dev -o power-monitor.tar
-$DOCKER_BIN save greenscale/controller:dev -o controller.tar
-$DOCKER_BIN save greenscale/bms-data-feeder:dev -o bms-data-feeder.tar
-$DOCKER_BIN save greenscale/predictive-scaling-engine:dev -o predictive-scaling-engine.tar
-$DOCKER_BIN save greenscale/workload-simulator:dev -o workload-simulator.tar
+echo "📦 Step 1/4: Saving Docker images to tar files (parallel)..."
+
+# Save all images in parallel
+{
+    $DOCKER_BIN save greenscale/decision-engine:dev -o decision-engine.tar &
+    $DOCKER_BIN save greenscale/consolidation-engine:dev -o consolidation-engine.tar &
+    $DOCKER_BIN save greenscale/sustainability-signals:dev -o sustainability-signals.tar &
+    $DOCKER_BIN save greenscale/power-management-service:dev -o power-management-service.tar &
+    $DOCKER_BIN save greenscale/power-monitor:dev -o power-monitor.tar &
+    $DOCKER_BIN save greenscale/controller:dev -o controller.tar &
+    $DOCKER_BIN save greenscale/bms-data-feeder:dev -o bms-data-feeder.tar &
+    $DOCKER_BIN save greenscale/predictive-scaling-engine:dev -o predictive-scaling-engine.tar &
+    $DOCKER_BIN save greenscale/workload-simulator:dev -o workload-simulator.tar &
+    wait
+}
 
 echo "   ✅ Images saved successfully"
 echo ""
@@ -268,16 +295,13 @@ echo ""
 # Array of image tar files
 images=("decision-engine.tar" "consolidation-engine.tar" "sustainability-signals.tar" "power-management-service.tar" "power-monitor.tar" "controller.tar" "bms-data-feeder.tar" "predictive-scaling-engine.tar" "workload-simulator.tar")
 
-# Step 2: Transfer and import images to each node
-echo "📤 Step 2/4: Transferring images to k3s nodes..."
-total_nodes=${#nodes[@]}
-current_node=0
+# Function to process a single node (transfer, import, cleanup)
+process_node() {
+    local node=$1
+    local node_number=$2
+    local total_nodes=$3
 
-for node in "${nodes[@]}"; do
-    current_node=$((current_node + 1))
-    echo ""
-    echo "[$current_node/$total_nodes] Processing node: $node"
-    echo "================================"
+    echo "[$node_number/$total_nodes] Processing node: $node"
 
     # Transfer all images to the node
     echo "  📤 Transferring images to $node..."
@@ -285,29 +309,70 @@ for node in "${nodes[@]}"; do
         # Convert path to Windows format if in WSL
         if [[ "$IS_WSL" == "true" ]]; then
             image_path=$(wsl_to_windows_path "$(pwd)/$image")
-            $MULTIPASS_BIN transfer "$image_path" "$node:"
+            $MULTIPASS_BIN transfer "$image_path" "$node:" 2>/dev/null
         else
-            $MULTIPASS_BIN transfer "$image" "$node:"
+            $MULTIPASS_BIN transfer "$image" "$node:" 2>/dev/null
         fi
     done
-    echo "     ✅ Transfer complete"
+    echo "  ✅ Transfer complete for $node"
 
     # Import all images on the node
     echo "  📥 Importing images on $node..."
     for image in "${images[@]}"; do
-        $MULTIPASS_BIN exec "$node" -- sudo ctr -n k8s.io images import "$image"
+        $MULTIPASS_BIN exec "$node" -- sudo ctr -n k8s.io images import "$image" 2>/dev/null
     done
-    echo "     ✅ Import complete"
+    echo "  ✅ Import complete for $node"
 
     # Clean up tar files on the node
     echo "  🧹 Cleaning up tar files on $node..."
     for image in "${images[@]}"; do
-        $MULTIPASS_BIN exec "$node" -- rm -f "$image"
+        $MULTIPASS_BIN exec "$node" -- rm -f "$image" 2>/dev/null
     done
-    echo "     ✅ Cleanup complete"
-
     echo "  ✅ Completed processing $node"
+}
+
+# Export function and variables for parallel execution
+export -f process_node
+export -f wsl_to_windows_path
+export MULTIPASS_BIN IS_WSL
+export -a images
+
+# Step 2: Transfer and import images to all nodes in parallel
+echo "📤 Step 2/4: Transferring and importing images to k3s nodes (parallel)..."
+echo ""
+
+total_nodes=${#nodes[@]}
+
+# Process all nodes in parallel
+pids=()
+node_number=0
+for node in "${nodes[@]}"; do
+    node_number=$((node_number + 1))
+    process_node "$node" "$node_number" "$total_nodes" &
+    pids+=($!)
 done
+
+# Wait for all nodes to complete and track progress
+echo ""
+echo "Waiting for all nodes to complete processing..."
+completed=0
+failed=0
+for pid in "${pids[@]}"; do
+    if wait $pid; then
+        completed=$((completed + 1))
+    else
+        failed=$((failed + 1))
+    fi
+done
+
+echo ""
+if [[ $failed -gt 0 ]]; then
+    echo "⚠️  Warning: $failed node(s) failed to process"
+    echo "   Completed: $completed/$total_nodes"
+    echo "   You may need to manually check and reload images on failed nodes"
+else
+    echo "✅ All $total_nodes nodes processed successfully"
+fi
 
 echo ""
 echo "🧹 Step 3/4: Cleaning up local tar files..."

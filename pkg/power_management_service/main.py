@@ -1,6 +1,8 @@
 """GreenScale Power Management Service - FastAPI Application."""
 from contextlib import asynccontextmanager
 from typing import List
+import asyncio
+import logging
 import etcd3
 from fastapi import FastAPI, Response, HTTPException, Depends
 from prometheus_client import Counter, generate_latest, CONTENT_TYPE_LATEST
@@ -14,12 +16,56 @@ from models import (
 )
 from services import NodeService
 from dependencies import NodeServiceDep, update_prometheus_metrics
+from sync import sync_vm_states
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(levelname)s] %(name)s: %(message)s"
+)
+logger = logging.getLogger(__name__)
 
 
 # Prometheus metrics
 PMS_ACTIONS = Counter(
     "pms_actions_total", "Power actions executed", ["action", "status"]
 )
+
+
+async def periodic_sync_task(app: FastAPI):
+    """Background task for periodic VM state synchronization.
+
+    Runs every SYNC_INTERVAL_SECONDS (default: 30s) to ensure etcd
+    power states match actual VM states from vmEngine.
+
+    Args:
+        app: FastAPI application instance with node_service in state
+    """
+    sync_interval = settings.SYNC_INTERVAL_SECONDS
+    logger.info(f"[PMS] Starting periodic VM state sync task (interval: {sync_interval}s)")
+
+    while True:
+        try:
+            await asyncio.sleep(sync_interval)
+
+            node_service = app.state.node_service
+            logger.debug("[PMS] Running periodic VM state sync")
+
+            # Run sync (blocking operation, but quick enough for async context)
+            result = await asyncio.to_thread(sync_vm_states, node_service)
+
+            # Log results if interesting
+            if result["mismatches_found"] > 0 or result["nodes_unregistered"] > 0:
+                logger.info(f"[PMS] Sync completed: {result}")
+            else:
+                logger.debug(f"[PMS] Sync completed: {result}")
+
+        except asyncio.CancelledError:
+            logger.info("[PMS] Sync task cancelled, shutting down")
+            raise
+        except Exception as e:
+            logger.error(f"[PMS] Error in sync task: {e}", exc_info=True)
+            # Continue running despite errors
 
 
 @asynccontextmanager
@@ -60,10 +106,27 @@ async def lifespan(app: FastAPI):
         host, port = settings.get_etcd_host_port()
         app.state.node_service = NodeService(etcd3.client(host=host, port=port))
 
+    # Start background sync task if enabled
+    sync_task = None
+    if settings.SYNC_ENABLED:
+        logger.info("[PMS] VM state sync is ENABLED")
+        sync_task = asyncio.create_task(periodic_sync_task(app))
+    else:
+        logger.info("[PMS] VM state sync is DISABLED")
+
     yield  # Application is running
 
     # Shutdown
     print("[PMS] Shutting down Power Management Service")
+
+    # Cancel background sync task
+    if sync_task:
+        sync_task.cancel()
+        try:
+            await sync_task
+        except asyncio.CancelledError:
+            logger.info("[PMS] Sync task shutdown complete")
+
     # Clean up resources if needed
     # etcd3 client doesn't require explicit cleanup
 

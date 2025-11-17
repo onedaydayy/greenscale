@@ -19,6 +19,10 @@ class Settings:
         self.SIMULATE_BOOT_TIME: int = int(os.getenv("SIMULATE_BOOT_TIME", "30"))
         self.SIMULATE_SHUTDOWN_TIME: int = int(os.getenv("SIMULATE_SHUTDOWN_TIME", "10"))
 
+        # VM state synchronization
+        self.SYNC_ENABLED: bool = os.getenv("SYNC_ENABLED", "true").lower() == "true"
+        self.SYNC_INTERVAL_SECONDS: int = int(os.getenv("SYNC_INTERVAL_SECONDS", "3"))
+
         # etcd key prefix
         self.ETCD_PREFIX: str = "/greenscale/nodes"
 

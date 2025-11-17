@@ -38,7 +38,8 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # Default options
 CUSTOMER_VMS=1
-SKIP_BUILD=false
+SKIP_BUILD=true
+REBUILD=false
 SKIP_MONITORING=false
 CLEAN_DEPLOY=false
 
@@ -57,8 +58,15 @@ while [[ $# -gt 0 ]]; do
       CUSTOMER_VMS="$2"
       shift 2
       ;;
+    --rebuild)
+      REBUILD=true
+      SKIP_BUILD=false
+      shift
+      ;;
     --skip-build)
       SKIP_BUILD=true
+      echo -e "${YELLOW}⚠  Warning: --skip-build is deprecated (this is now the default behavior)${NC}"
+      echo "   Use --rebuild to force image rebuild"
       shift
       ;;
     --skip-monitoring)
@@ -75,17 +83,17 @@ while [[ $# -gt 0 ]]; do
       echo "Options:"
       echo "  --customer-vms N       Number of customer VMs to provision (default: 1)"
       echo "                         Set to 0 to deploy without customer VMs"
-      echo "  --skip-build           Skip Docker image build (use existing images)"
+      echo "  --rebuild              Rebuild Docker images (default: use existing images)"
       echo "  --skip-monitoring      Skip Prometheus/Grafana deployment"
       echo "  --clean                Clean up existing deployment first"
       echo "  --help, -h             Show this help message"
       echo ""
       echo "Examples:"
-      echo "  $0                          # Default: core cluster + 1 customer VM"
+      echo "  $0                          # Default: core cluster + 1 customer VM (use existing images)"
       echo "  $0 --customer-vms 2         # Deploy with 2 customer VMs"
       echo "  $0 --customer-vms 0         # Deploy without customer VMs"
-      echo "  $0 --skip-build             # Quick redeploy with existing images"
-      echo "  $0 --clean                  # Clean and redeploy from scratch"
+      echo "  $0 --rebuild                # Rebuild all Docker images from scratch"
+      echo "  $0 --clean --rebuild        # Clean and redeploy with fresh image builds"
       exit 0
       ;;
     *)
@@ -125,7 +133,7 @@ print_header "GreenScale One-Shot Deployment"
 
 echo -e "${YELLOW}Deployment Configuration:${NC}"
 echo "  Customer VMs:       $CUSTOMER_VMS"
-echo "  Skip Image Build:   $SKIP_BUILD"
+echo "  Rebuild Images:     $REBUILD"
 echo "  Skip Monitoring:    $SKIP_MONITORING"
 echo "  Clean Deploy:       $CLEAN_DEPLOY"
 echo ""
@@ -177,21 +185,21 @@ sleep 2
 # Step 2: Build and load images
 print_step "2" "Building and Loading Docker Images"
 
-if [ "$SKIP_BUILD" == "true" ]; then
-    echo "Skipping Docker image build (--skip-build enabled)"
-    echo "Loading existing images to k3s nodes..."
-    echo ""
-
-    if ! bash "${SCRIPT_DIR}/load-images-to-k3s.sh"; then
-        error_exit "Failed to load images to k3s cluster"
-    fi
-else
-    echo "Building Docker images and loading to k3s nodes..."
-    echo "This may take several minutes..."
+if [ "$REBUILD" == "true" ]; then
+    echo "Rebuilding Docker images and loading to k3s nodes (--rebuild enabled)..."
+    echo "This may take several minutes (parallelized for speed)..."
     echo ""
 
     if ! bash "${SCRIPT_DIR}/load-images-to-k3s.sh" --build --no-cache; then
         error_exit "Failed to build and load images"
+    fi
+else
+    echo "Using existing Docker images (default behavior)"
+    echo "Loading images to k3s nodes (parallelized for speed)..."
+    echo ""
+
+    if ! bash "${SCRIPT_DIR}/load-images-to-k3s.sh"; then
+        error_exit "Failed to load images to k3s cluster"
     fi
 fi
 

@@ -17,40 +17,101 @@ Observability
 Dev cluster options
 - Multipass + k3s (heterogeneous VMs)
 
-Getting started
+## Getting Started
 
-### Quick Start (Automated with vmEngine) 🚀
+### Quick Start (Recommended) 🚀
 
-**New!** Automated cluster provisioning in one command:
+Deploy a complete GreenScale cluster with 2 customer VMs for demonstration in one command:
 
 ```bash
+# Prerequisites: Install .NET SDK, Docker, Multipass, kubectl, helm, grpcurl
+
 # 1. Start vmEngine service
 cd pkg/vmengine && dotnet run &
 
-# 2. Run automated provisioning
-cd ../../setup && ./provision-k3s-cluster.sh
+# 2. One-shot deployment (uses existing Docker images)
+    cd ../../setup && ./deploy-all.sh --customer-vms 2
 
-# Result: Complete 3-node k3s cluster ready in ~2 minutes!
+# Result: Fully operational 5-node cluster in ~5-7 minutes!
 ```
 
-See [VMENGINE_INTEGRATION.md](VMENGINE_INTEGRATION.md) for details.
+**What gets deployed:**
+- **Core nodes:** k3s-master (2 CPU/2 GB), k3s-agent1 (1 CPU/1 GB), k3s-agent2 (4 CPU/4 GB)
+- **Customer nodes:** k3s-client-1, k3s-client-2 (2 CPU/2 GB each)
+- **Services:** Decision engine, consolidation engine, sustainability signals, power management, BMS data feeder, predictive scaling, power monitor, workload simulator, control panel
+- **Infrastructure:** etcd datastore, HVAC zone configurations, node registrations
+- **Monitoring:** Prometheus, Grafana, Node Exporter, kube-state-metrics, ServiceMonitors
 
-### Manual Setup (Traditional)
+**First-time setup** (rebuild Docker images):
+```bash
+./setup/deploy-all.sh --customer-vms 2 --rebuild
+```
 
-1) Build images locally
-   - `docker compose build`
-   - `docker build -t greenscale/controller:dev ./cmd/greenscale-controller`
-2) Create a k3s cluster with Multipass VMs
-   - **Automated**: `./setup/provision-k3s-cluster.sh` (uses vmEngine)
-   - **Manual**: See `docs/SETUP.md` Section 2 for exact commands
-3) Load images into the VMs (import via `ctr`) or push to a registry
-   - This repo has commands in `docs/SETUP.md` for the import flow
-4) Deploy GreenScale
-   - `kubectl --kubeconfig k3s-kubeconfig.yaml apply -f deploy/k8s/k8s-greenscale.yaml`
-   - `kubectl --kubeconfig k3s-kubeconfig.yaml apply -f deploy/k8s/etcd-official.yaml` (single-node etcd)
-5) Deploy monitoring and ServiceMonitors
-   - Install kube-prometheus-stack via Helm (see `docs/SETUP.md`)
-   - `kubectl --kubeconfig k3s-kubeconfig.yaml apply -f deploy/monitoring/servicemonitors.yaml`
+**Performance features:**
+- Parallel VM provisioning and k3s node joins
+- Concurrent image distribution to all nodes
+- Parallel node registration and HVAC zone initialization
+- Skip image rebuilds by default for faster iteration
+
+### Post-Deployment Verification
+
+**Check cluster status:**
+```bash
+kubectl --kubeconfig k3s-kubeconfig.yaml get nodes -o wide
+kubectl --kubeconfig k3s-kubeconfig.yaml get pods -n greenscale
+kubectl --kubeconfig k3s-kubeconfig.yaml get pods -n monitoring
+```
+
+**Access Grafana dashboard:**
+```bash
+./setup/access-grafana.sh
+# Opens http://localhost:3000 (admin / prom-operator)
+```
+
+**Access Prometheus:**
+```bash
+kubectl --kubeconfig k3s-kubeconfig.yaml -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+# Opens http://localhost:9090
+```
+
+**Run comprehensive smoke tests:**
+```bash
+# Follow quickstart.md for detailed verification
+# Includes: pod status checks, REST API tests, Prometheus metrics validation
+```
+
+### Advanced Deployment Options
+
+**Customize VM count:**
+```bash
+./setup/deploy-all.sh --customer-vms 0   # Core nodes only
+./setup/deploy-all.sh --customer-vms 3   # 3 customer VMs
+```
+
+**Skip monitoring stack:**
+```bash
+./setup/deploy-all.sh --customer-vms 2 --skip-monitoring
+```
+
+**Clean existing deployment first:**
+```bash
+./setup/deploy-all.sh --customer-vms 2 --clean
+```
+
+**Complete teardown:**
+```bash
+./setup/master-teardown.sh                    # Standard cleanup
+./setup/master-teardown.sh --clean-docker     # Also remove Docker images
+```
+
+**Manual step-by-step deployment:**
+
+For granular control over the deployment process, see [docs/SETUP.md](docs/SETUP.md) for detailed instructions on:
+1. Building Docker images individually
+2. Provisioning k3s cluster manually
+3. Loading images via `ctr` or registry
+4. Deploying services incrementally
+5. Configuring monitoring stack
 
 Dashboards & metrics
 - Grafana: `kubectl --kubeconfig k3s-kubeconfig.yaml -n monitoring port-forward svc/monitoring-grafana 3000:80`

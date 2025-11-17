@@ -164,6 +164,48 @@ class NodeManager:
             "memory_utilization": mem_util if mem_util is not None else 0.0,
         }
 
+    def _get_node_capacity_from_k8s(self, node_id: str) -> Dict[str, float]:
+        """
+        Query Kubernetes API for actual node capacity.
+
+        This returns the REAL capacity k8s sees, not our registered values.
+        Important because k8s reserves memory/CPU for system components.
+
+        Args:
+            node_id: Node identifier (k8s node name)
+
+        Returns:
+            Dict with 'cpu_cores' and 'memory_gb' actual capacity
+        """
+        try:
+            node = self.k8s_core_v1.read_node(name=node_id)
+
+            # Parse CPU capacity
+            cpu_str = node.status.capacity.get('cpu', '0')
+            cpu_cores = float(cpu_str)
+
+            # Parse memory capacity (in Ki)
+            mem_str = node.status.capacity.get('memory', '0')
+            if mem_str.endswith('Ki'):
+                mem_kb = float(mem_str[:-2])
+                memory_gb = mem_kb / (1024 * 1024)
+            else:
+                # Fallback if format changes
+                memory_gb = float(mem_str) / (1024 ** 3)
+
+            logging.info(f"✓ K8S API capacity: {node_id} has {cpu_cores} CPU cores, {memory_gb:.3f} GB memory")
+            return {
+                "cpu_cores": cpu_cores,
+                "memory_gb": memory_gb,
+            }
+        except Exception as e:
+            logging.error(f"⚠️  Failed to query k8s capacity for {node_id}: {e}")
+            # Return None to signal we should use etcd values as fallback
+            return {
+                "cpu_cores": None,
+                "memory_gb": None,
+            }
+
     def _get_node_requests_from_k8s(self, node_id: str) -> Dict[str, float]:
         """
         Query Kubernetes API for total pod resource requests on a node.
@@ -173,6 +215,9 @@ class NodeManager:
         - Matches Kubernetes scheduler's view of resources
         - No delay or missing data issues
 
+        IMPORTANT: Counts pods in Running OR Pending state that are assigned to this node.
+        This prevents race conditions where multiple pods get assigned before binding completes.
+
         Args:
             node_id: Node identifier (k8s node name)
 
@@ -180,17 +225,29 @@ class NodeManager:
             Dict with 'cpu_cores_requested' and 'memory_gb_requested'
         """
         try:
-            # Query all pods on this node across all namespaces
-            field_selector = f"spec.nodeName={node_id}"
-            pods = self.k8s_core_v1.list_pod_for_all_namespaces(field_selector=field_selector)
+            # Query ALL pods across all namespaces (can't use field_selector for nodeName)
+            # because Pending pods might not have spec.nodeName set yet
+            all_pods = self.k8s_core_v1.list_pod_for_all_namespaces()
 
             total_cpu_millicores = 0
             total_memory_bytes = 0
+            counted_pods = 0
 
-            for pod in pods.items:
-                # Skip pods that aren't running (Failed, Succeeded, etc.)
+            for pod in all_pods.items:
+                # Skip pods that aren't consuming resources (Failed, Succeeded, etc.)
                 if pod.status.phase not in ["Running", "Pending"]:
                     continue
+
+                # Count pods that are assigned to this node
+                # Check both spec.nodeName (set after binding) and status.nominatedNodeName (set by scheduler)
+                pod_node = pod.spec.node_name
+                nominated_node = getattr(pod.status, 'nominated_node_name', None)
+
+                # Skip pods not assigned to this node
+                if pod_node != node_id and nominated_node != node_id:
+                    continue
+
+                counted_pods += 1
 
                 # Sum requests from all containers in the pod
                 if pod.spec.containers:
@@ -217,7 +274,10 @@ class NodeManager:
             cpu_cores_requested = total_cpu_millicores / 1000.0
             memory_gb_requested = total_memory_bytes / (1024 ** 3)
 
-            logging.info(f"✓ K8S API: {node_id} has {cpu_cores_requested:.2f} CPU cores and {memory_gb_requested:.2f} GB requested")
+            logging.info(
+                f"✓ K8S API: {node_id} has {counted_pods} pod(s) consuming "
+                f"{cpu_cores_requested:.2f} CPU cores and {memory_gb_requested:.2f} GB"
+            )
             return {
                 "cpu_cores_requested": cpu_cores_requested,
                 "memory_gb_requested": memory_gb_requested,
@@ -273,10 +333,10 @@ class NodeManager:
             logging.warning(f"Incomplete data for node {node_id}")
             return None
 
-        # Extract hardware specs
+        # Extract hardware specs from etcd
         hardware = metadata.get("hardware", {})
-        cpu_cores = hardware.get("cpu_cores") or 0
-        memory_gb = hardware.get("memory_gb") or 0
+        cpu_cores_etcd = hardware.get("cpu_cores") or 0
+        memory_gb_etcd = hardware.get("memory_gb") or 0
         power_draw = hardware.get("power_draw_idle_watts") or 0
         zone = metadata.get("zone", "unknown")
         power_state = state.get("power_state", "stopped")
@@ -285,19 +345,66 @@ class NodeManager:
         location = metadata.get("location", "US")  # Country code for carbon intensity
         hvac_zone = metadata.get("hvac_zone", "default")  # HVAC zone for thermal data
 
-        # Calculate available resources using Kubernetes API (more reliable than Prometheus)
+        # Get ACTUAL capacity from Kubernetes (more accurate than etcd registered values)
+        # Running nodes: query k8s for real capacity (accounts for system reservations)
+        # Stopped nodes: use etcd values (k8s node doesn't exist when powered off)
         if power_state == "running":
+            capacity = self._get_node_capacity_from_k8s(node_id)
+            # Use k8s capacity if available, fallback to etcd
+            cpu_cores = capacity["cpu_cores"] if capacity["cpu_cores"] is not None else cpu_cores_etcd
+            memory_gb = capacity["memory_gb"] if capacity["memory_gb"] is not None else memory_gb_etcd
+
             # Query k8s API for actual pod requests on this node
             requests = self._get_node_requests_from_k8s(node_id)
             cpu_used = requests["cpu_cores_requested"]
             mem_used = requests["memory_gb_requested"]
         else:
-            # Powered-off nodes have full capacity available
+            # Powered-off nodes: use etcd capacity and assume empty
+            cpu_cores = cpu_cores_etcd
+            memory_gb = memory_gb_etcd
             cpu_used = 0.0
             mem_used = 0.0
 
         available_cpu = cpu_cores - cpu_used
         available_memory = memory_gb - mem_used
+
+        # Log if there's a discrepancy between etcd and k8s
+        if power_state == "running":
+            if capacity["cpu_cores"] is None:
+                logging.warning(
+                    f"⚠️  {node_id} using ETCD capacity (k8s query failed): "
+                    f"cpu={cpu_cores_etcd}, mem={memory_gb_etcd}GB"
+                )
+            elif abs(cpu_cores - cpu_cores_etcd) > 0.01 or abs(memory_gb - memory_gb_etcd) > 0.01:
+                logging.info(
+                    f"ℹ️  {node_id} capacity mismatch: "
+                    f"etcd={cpu_cores_etcd}CPU/{memory_gb_etcd}GB vs "
+                    f"k8s={cpu_cores}CPU/{memory_gb:.3f}GB (using k8s values)"
+                )
+
+        # CRITICAL: Filter out cordoned or tainted nodes (being evacuated during consolidation)
+        # This prevents pods from being scheduled back to nodes that are being drained
+        if power_state == "running":
+            try:
+                node = self.k8s_core_v1.read_node(name=node_id)
+
+                # Skip cordoned nodes (spec.unschedulable = true)
+                if node.spec.unschedulable:
+                    logging.info(f"⚠️  Skipping cordoned node {node_id} (being evacuated/maintained)")
+                    return None
+
+                # Skip tainted nodes with NoSchedule or NoExecute
+                if node.spec.taints:
+                    for taint in node.spec.taints:
+                        if taint.effect in ["NoSchedule", "NoExecute"]:
+                            logging.info(
+                                f"⚠️  Skipping tainted node {node_id} "
+                                f"(taint: {taint.key}={taint.effect})"
+                            )
+                            return None
+            except Exception as e:
+                logging.warning(f"Failed to check node schedulability for {node_id}: {e}")
+                # Continue with scheduling if we can't check (fail-open for availability)
 
         # Still query Prometheus for actual utilization (optional - for cost function)
         # This is less critical than available resources, so failures don't block scheduling

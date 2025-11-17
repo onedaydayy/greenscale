@@ -14,6 +14,8 @@ class NodeStatusResponse(BaseModel):
     pod_count: int = Field(..., description="Number of pods on node")
     status: str = Field(..., description="Node status (Ready/NotReady)")
     zone: Optional[str] = Field(None, description="HVAC zone assignment")
+    is_tainted: bool = Field(False, description="Whether node has NoSchedule/NoExecute taints")
+    taint_info: List[str] = Field(default_factory=list, description="List of active taints")
 
 
 class DecisionLogEntry(BaseModel):
@@ -64,6 +66,8 @@ class PodInfo(BaseModel):
     labels: dict = Field(default_factory=dict, description="Pod labels")
     cpu_request: Optional[str] = Field(None, description="CPU request (e.g., '100m', '1')")
     memory_request: Optional[str] = Field(None, description="Memory request (e.g., '128Mi', '1Gi')")
+    managed: Optional[str] = Field(None, description="Whether pod is managed by controller (e.g., 'Yes (Deployment)', 'No')")
+    deployment_name: Optional[str] = Field(None, description="Parent deployment name if managed")
 
 
 class NodeWithPods(BaseModel):

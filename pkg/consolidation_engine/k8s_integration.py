@@ -215,6 +215,7 @@ def migrate_pods(source_node: str, target_node: str) -> dict:
         'pods_evicted': 0,
         'pods_failed': 0,
         'pods_skipped': 0,
+        'pods_standalone': 0,  # Standalone pods without controllers (would be obliterated)
         'error': None
     }
 
@@ -251,71 +252,102 @@ def migrate_pods(source_node: str, target_node: str) -> dict:
 
         # Step 4: Evict pods with PDB-aware retry logic
         # Skip pods in reserved namespaces to protect critical infrastructure
+        # Skip standalone pods (no owner references) to prevent data loss
         evicted_pods = []  # Track successfully evicted pods for termination wait
         max_retries = 3  # Retry PDB-blocked evictions
 
         for pod in pods.items:
-            if pod.metadata.namespace not in RESERVED_NAMESPACES:
-                evicted = False
-
-                # Retry loop for PDB-blocked evictions
-                for attempt in range(max_retries):
-                    try:
-                        eviction = client.V1Eviction(
-                            metadata=client.V1ObjectMeta(
-                                name=pod.metadata.name,
-                                namespace=pod.metadata.namespace
-                            )
-                        )
-                        v1.create_namespaced_pod_eviction(
-                            name=pod.metadata.name,
-                            namespace=pod.metadata.namespace,
-                            body=eviction
-                        )
-                        logging.info(f"Evicted pod {pod.metadata.namespace}/{pod.metadata.name}")
-                        result['pods_migrated'] += 1
-                        result['pods_evicted'] += 1
-                        evicted_pods.append((pod.metadata.namespace, pod.metadata.name))
-                        evicted = True
-                        break  # Success, exit retry loop
-
-                    except client.exceptions.ApiException as e:
-                        if e.status == 429:  # PodDisruptionBudget blocking eviction
-                            if attempt < max_retries - 1:
-                                wait_time = 2 ** attempt  # Exponential backoff: 1s, 2s, 4s
-                                logging.info(
-                                    f"PDB blocked eviction of {pod.metadata.namespace}/{pod.metadata.name}, "
-                                    f"retrying in {wait_time}s (attempt {attempt + 1}/{max_retries})"
-                                )
-                                time.sleep(wait_time)
-                            else:
-                                logging.warning(
-                                    f"PDB blocked eviction of {pod.metadata.namespace}/{pod.metadata.name} "
-                                    f"after {max_retries} attempts"
-                                )
-                                result['pods_failed'] += 1
-                        else:
-                            # Other API error (not PDB-related)
-                            logging.warning(
-                                f"Could not evict {pod.metadata.namespace}/{pod.metadata.name}: "
-                                f"HTTP {e.status} - {e.reason}"
-                            )
-                            result['pods_failed'] += 1
-                            break  # Don't retry non-PDB errors
-
-                    except Exception as e:
-                        # Unexpected exception
-                        logging.warning(f"Could not evict {pod.metadata.namespace}/{pod.metadata.name}: {e}")
-                        result['pods_failed'] += 1
-                        break  # Don't retry unexpected errors
-
-                if not evicted and attempt == max_retries - 1:
-                    # Failed after all retries
-                    pass
-
-            else:
+            # Skip pods in reserved namespaces
+            if pod.metadata.namespace in RESERVED_NAMESPACES:
                 logging.debug(f"Skipping pod {pod.metadata.namespace}/{pod.metadata.name} in reserved namespace")
                 result['pods_skipped'] += 1
+                continue
+
+            # CRITICAL: Skip standalone pods without owner references
+            # These pods won't be rescheduled and will be permanently lost
+            if not pod.metadata.owner_references:
+                logging.warning(
+                    f"Skipping standalone pod {pod.metadata.namespace}/{pod.metadata.name} "
+                    f"(no owner - would be obliterated if evicted)"
+                )
+                result['pods_skipped'] += 1
+                result['pods_standalone'] += 1  # Track separately to block consolidation
+                continue
+
+            # Only evict pods managed by controllers (Deployment, ReplicaSet, StatefulSet, DaemonSet, Job)
+            owner_kinds = {ref.kind for ref in pod.metadata.owner_references}
+            safe_owner_kinds = {'ReplicaSet', 'Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'ReplicationController'}
+
+            if not owner_kinds.intersection(safe_owner_kinds):
+                logging.warning(
+                    f"Skipping pod {pod.metadata.namespace}/{pod.metadata.name} "
+                    f"with unsupported owner types: {owner_kinds}"
+                )
+                result['pods_skipped'] += 1
+                result['pods_standalone'] += 1  # Treat unsupported owners as standalone (unsafe)
+                continue
+
+            # Safe to evict - has owner that will recreate it
+            logging.debug(
+                f"Pod {pod.metadata.namespace}/{pod.metadata.name} has safe owner: {owner_kinds} - will evict"
+            )
+
+            evicted = False
+
+            # Retry loop for PDB-blocked evictions
+            for attempt in range(max_retries):
+                try:
+                    eviction = client.V1Eviction(
+                        metadata=client.V1ObjectMeta(
+                            name=pod.metadata.name,
+                            namespace=pod.metadata.namespace
+                        )
+                    )
+                    v1.create_namespaced_pod_eviction(
+                        name=pod.metadata.name,
+                        namespace=pod.metadata.namespace,
+                        body=eviction
+                    )
+                    logging.info(f"Evicted pod {pod.metadata.namespace}/{pod.metadata.name}")
+                    result['pods_migrated'] += 1
+                    result['pods_evicted'] += 1
+                    evicted_pods.append((pod.metadata.namespace, pod.metadata.name))
+                    evicted = True
+                    break  # Success, exit retry loop
+
+                except client.exceptions.ApiException as e:
+                    if e.status == 429:  # PodDisruptionBudget blocking eviction
+                        if attempt < max_retries - 1:
+                            wait_time = 2 ** attempt  # Exponential backoff: 1s, 2s, 4s
+                            logging.info(
+                                f"PDB blocked eviction of {pod.metadata.namespace}/{pod.metadata.name}, "
+                                f"retrying in {wait_time}s (attempt {attempt + 1}/{max_retries})"
+                            )
+                            time.sleep(wait_time)
+                        else:
+                            logging.warning(
+                                f"PDB blocked eviction of {pod.metadata.namespace}/{pod.metadata.name} "
+                                f"after {max_retries} attempts"
+                            )
+                            result['pods_failed'] += 1
+                    else:
+                        # Other API error (not PDB-related)
+                        logging.warning(
+                            f"Could not evict {pod.metadata.namespace}/{pod.metadata.name}: "
+                            f"HTTP {e.status} - {e.reason}"
+                        )
+                        result['pods_failed'] += 1
+                        break  # Don't retry non-PDB errors
+
+                except Exception as e:
+                    # Unexpected exception
+                    logging.warning(f"Could not evict {pod.metadata.namespace}/{pod.metadata.name}: {e}")
+                    result['pods_failed'] += 1
+                    break  # Don't retry unexpected errors
+
+            if not evicted and attempt == max_retries - 1:
+                # Failed after all retries
+                pass
 
         # Step 5: Wait for evicted pods to terminate
         if evicted_pods:
@@ -378,6 +410,202 @@ def migrate_pods_from_node(source_node: str, target_node: str) -> dict:
     return migrate_pods(source_node, target_node)
 
 
+def apply_consolidation_cooldown_taint(node_name: str) -> bool:
+    """Apply a cooldown taint to prevent immediate re-scheduling after consolidation.
+
+    This taint blocks the decision engine from scheduling new pods onto a node that was
+    just evacuated, preventing thrashing where:
+    1. Node gets evacuated and powered down
+    2. Uncordoned after success
+    3. Decision engine immediately schedules new pods there
+    4. Requires another consolidation cycle
+
+    The cooldown taint lasts exactly one consolidation cycle - it's removed at the
+    start of the next cycle, ensuring predictable behavior aligned with consolidation timing.
+
+    Args:
+        node_name: Name of the node to taint
+
+    Returns:
+        True if successful, False otherwise
+
+    Raises:
+        RuntimeError: If kubernetes library not available
+    """
+    if not K8S_AVAILABLE:
+        error_msg = (
+            "Kubernetes library not available. Cannot apply cooldown taint. "
+            "Install with: pip install kubernetes>=28.0.0"
+        )
+        logging.error(error_msg)
+        raise RuntimeError(error_msg)
+
+    try:
+        config.load_incluster_config()
+        v1 = client.CoreV1Api()
+
+        # Read current node
+        node = v1.read_node(node_name)
+
+        # Add cooldown taint (simple, no timestamp needed)
+        cooldown_taint = client.V1Taint(
+            key="greenscale.io/consolidation-cooldown",
+            value="true",
+            effect="NoSchedule"
+        )
+
+        # Append to existing taints
+        taints = node.spec.taints or []
+
+        # Remove any existing cooldown taints first
+        taints = [t for t in taints if t.key != "greenscale.io/consolidation-cooldown"]
+        taints.append(cooldown_taint)
+
+        # Patch node with new taint
+        body = client.V1Node(
+            spec=client.V1NodeSpec(taints=taints)
+        )
+        v1.patch_node(node_name, body)
+
+        logging.info(
+            f"Applied consolidation cooldown taint to {node_name} "
+            f"(will be removed at start of next consolidation cycle)"
+        )
+        return True
+
+    except Exception as e:
+        logging.error(f"Failed to apply cooldown taint to {node_name}: {e}")
+        return False
+
+
+def remove_all_cooldown_taints() -> int:
+    """Remove all consolidation cooldown taints from all nodes.
+
+    This function is called at the START of each consolidation cycle to clear
+    taints from the previous cycle. This ensures:
+    1. Cooldown lasts exactly one consolidation cycle (predictable)
+    2. No timestamp parsing complexity
+    3. Demo-friendly: force consolidation = clear taints immediately
+    4. Self-regulating: adapts to consolidation interval changes
+
+    Returns:
+        Number of nodes with cooldown taints removed
+    """
+    if not K8S_AVAILABLE:
+        return 0
+
+    try:
+        config.load_incluster_config()
+        v1 = client.CoreV1Api()
+
+        # Get all nodes with cooldown taint
+        nodes = v1.list_node()
+        removed_count = 0
+
+        for node in nodes.items:
+            if not node.spec.taints:
+                continue
+
+            # Check if node has cooldown taint
+            has_cooldown = any(
+                t.key == "greenscale.io/consolidation-cooldown"
+                for t in node.spec.taints
+            )
+
+            if not has_cooldown:
+                continue
+
+            # Remove cooldown taint
+            updated_taints = [
+                t for t in node.spec.taints
+                if t.key != "greenscale.io/consolidation-cooldown"
+            ]
+
+            body = client.V1Node(
+                spec=client.V1NodeSpec(
+                    taints=updated_taints if updated_taints else None
+                )
+            )
+            v1.patch_node(node.metadata.name, body)
+
+            logging.info(
+                f"Removed consolidation cooldown taint from {node.metadata.name} "
+                f"(starting fresh consolidation cycle)"
+            )
+            removed_count += 1
+
+        return removed_count
+
+    except Exception as e:
+        logging.error(f"Failed to remove cooldown taints: {e}")
+        return 0
+
+
+def uncordon_customer_nodes_after_consolidation() -> int:
+    """Uncordon all Ready customer nodes after successful consolidation.
+
+    This ensures that customer nodes that received evacuated workloads
+    are made schedulable again, allowing new pods to be placed.
+
+    Returns:
+        Number of nodes successfully uncordoned
+
+    Raises:
+        RuntimeError: If kubernetes library not available
+    """
+    if not K8S_AVAILABLE:
+        error_msg = (
+            "Kubernetes library not available. Cannot uncordon nodes. "
+            "Install with: pip install kubernetes>=28.0.0"
+        )
+        logging.error(error_msg)
+        raise RuntimeError(error_msg)
+
+    try:
+        config.load_incluster_config()
+        v1 = client.CoreV1Api()
+
+        # Get all customer nodes (labeled greenscale.io/node-type=customer)
+        nodes = v1.list_node(label_selector="greenscale.io/node-type=customer")
+
+        uncordoned_count = 0
+
+        for node in nodes.items:
+            node_name = node.metadata.name
+
+            # Only uncordon Ready nodes (skip NotReady/powered-down nodes)
+            node_ready = False
+            if node.status and node.status.conditions:
+                for condition in node.status.conditions:
+                    if condition.type == "Ready":
+                        node_ready = (condition.status == "True")
+                        break
+
+            if not node_ready:
+                logging.debug(f"Skipping NotReady node {node_name} (powered down)")
+                continue
+
+            # Check if node is currently cordoned
+            if node.spec.unschedulable:
+                logging.info(f"Uncordoning customer node {node_name} after consolidation")
+                if uncordon_node(node_name):
+                    uncordoned_count += 1
+            else:
+                logging.debug(f"Node {node_name} already schedulable (not cordoned)")
+
+        if uncordoned_count > 0:
+            logging.info(
+                f"✓ Uncordoned {uncordoned_count} customer nodes after consolidation "
+                f"(allows new pods to schedule)"
+            )
+
+        return uncordoned_count
+
+    except Exception as e:
+        logging.error(f"Failed to uncordon customer nodes: {e}")
+        return 0
+
+
 def uncordon_node(node_name: str) -> bool:
     """Make node schedulable again (remove cordon).
 
@@ -402,11 +630,25 @@ def uncordon_node(node_name: str) -> bool:
         config.load_incluster_config()
         v1 = client.CoreV1Api()
 
+        # Read current node state to check for taints
+        node = v1.read_node(node_name)
+
+        # Remove unschedulable taint if present
+        taints = node.spec.taints or []
+        updated_taints = [
+            taint for taint in taints
+            if taint.key != "node.kubernetes.io/unschedulable"
+        ]
+
+        # Patch node to make it schedulable and remove taint
         body = client.V1Node(
-            spec=client.V1NodeSpec(unschedulable=False)
+            spec=client.V1NodeSpec(
+                unschedulable=False,
+                taints=updated_taints if updated_taints else None  # None removes all if empty
+            )
         )
         v1.patch_node(node_name, body)
-        logging.info(f"Uncordoned node {node_name}")
+        logging.info(f"Uncordoned node {node_name} (removed unschedulable flag and taint)")
         return True
     except Exception as e:
         logging.error(f"Failed to uncordon {node_name}: {e}")
