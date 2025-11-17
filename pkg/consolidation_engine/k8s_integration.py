@@ -410,8 +410,8 @@ def migrate_pods_from_node(source_node: str, target_node: str) -> dict:
     return migrate_pods(source_node, target_node)
 
 
-def apply_consolidation_cooldown_taint(node_name: str, cooldown_minutes: int = 3) -> bool:
-    """Apply a temporary cooldown taint to prevent immediate re-scheduling after consolidation.
+def apply_consolidation_cooldown_taint(node_name: str) -> bool:
+    """Apply a cooldown taint to prevent immediate re-scheduling after consolidation.
 
     This taint blocks the decision engine from scheduling new pods onto a node that was
     just evacuated, preventing thrashing where:
@@ -420,12 +420,11 @@ def apply_consolidation_cooldown_taint(node_name: str, cooldown_minutes: int = 3
     3. Decision engine immediately schedules new pods there
     4. Requires another consolidation cycle
 
-    The cooldown taint expires after a configurable duration and is automatically
-    removed by the consolidation engine's periodic analysis.
+    The cooldown taint lasts exactly one consolidation cycle - it's removed at the
+    start of the next cycle, ensuring predictable behavior aligned with consolidation timing.
 
     Args:
         node_name: Name of the node to taint
-        cooldown_minutes: Duration to block scheduling (default: 3 minutes)
 
     Returns:
         True if successful, False otherwise
@@ -448,16 +447,10 @@ def apply_consolidation_cooldown_taint(node_name: str, cooldown_minutes: int = 3
         # Read current node
         node = v1.read_node(node_name)
 
-        # Calculate expiration timestamp (Unix timestamp - no colons allowed in taint values!)
-        from datetime import datetime, timedelta
-        import time as time_module
-        expiration = datetime.utcnow() + timedelta(minutes=cooldown_minutes)
-        expiration_unix = int(expiration.timestamp())  # Unix timestamp (integer, no special chars)
-
-        # Add cooldown taint with Unix timestamp as value
+        # Add cooldown taint (simple, no timestamp needed)
         cooldown_taint = client.V1Taint(
             key="greenscale.io/consolidation-cooldown",
-            value=str(expiration_unix),  # Must be string, but no colons/special chars
+            value="true",
             effect="NoSchedule"
         )
 
@@ -474,10 +467,9 @@ def apply_consolidation_cooldown_taint(node_name: str, cooldown_minutes: int = 3
         )
         v1.patch_node(node_name, body)
 
-        expiration_readable = expiration.strftime("%Y-%m-%d %H:%M:%S UTC")
         logging.info(
             f"Applied consolidation cooldown taint to {node_name} "
-            f"(expires in {cooldown_minutes} minutes at {expiration_readable}, unix={expiration_unix})"
+            f"(will be removed at start of next consolidation cycle)"
         )
         return True
 
@@ -486,14 +478,18 @@ def apply_consolidation_cooldown_taint(node_name: str, cooldown_minutes: int = 3
         return False
 
 
-def remove_expired_cooldown_taints() -> int:
-    """Remove consolidation cooldown taints that have expired.
+def remove_all_cooldown_taints() -> int:
+    """Remove all consolidation cooldown taints from all nodes.
 
-    This function is called periodically by the consolidation engine to clean up
-    expired cooldown taints, allowing nodes to participate in scheduling again.
+    This function is called at the START of each consolidation cycle to clear
+    taints from the previous cycle. This ensures:
+    1. Cooldown lasts exactly one consolidation cycle (predictable)
+    2. No timestamp parsing complexity
+    3. Demo-friendly: force consolidation = clear taints immediately
+    4. Self-regulating: adapts to consolidation interval changes
 
     Returns:
-        Number of nodes with expired taints removed
+        Number of nodes with cooldown taints removed
     """
     if not K8S_AVAILABLE:
         return 0
@@ -501,8 +497,6 @@ def remove_expired_cooldown_taints() -> int:
     try:
         config.load_incluster_config()
         v1 = client.CoreV1Api()
-
-        from datetime import datetime
 
         # Get all nodes with cooldown taint
         nodes = v1.list_node()
@@ -512,59 +506,38 @@ def remove_expired_cooldown_taints() -> int:
             if not node.spec.taints:
                 continue
 
-            # Find cooldown taint
-            cooldown_taint = None
-            for taint in node.spec.taints:
-                if taint.key == "greenscale.io/consolidation-cooldown":
-                    cooldown_taint = taint
-                    break
+            # Check if node has cooldown taint
+            has_cooldown = any(
+                t.key == "greenscale.io/consolidation-cooldown"
+                for t in node.spec.taints
+            )
 
-            if not cooldown_taint:
+            if not has_cooldown:
                 continue
 
-            # Parse expiration timestamp from taint value (Unix timestamp)
-            try:
-                expiration_unix = int(cooldown_taint.value)
-                expiration = datetime.fromtimestamp(expiration_unix, tz=None)  # UTC
-                now = datetime.utcnow()
+            # Remove cooldown taint
+            updated_taints = [
+                t for t in node.spec.taints
+                if t.key != "greenscale.io/consolidation-cooldown"
+            ]
 
-                if now >= expiration:
-                    # Cooldown expired, remove taint
-                    updated_taints = [
-                        t for t in node.spec.taints
-                        if t.key != "greenscale.io/consolidation-cooldown"
-                    ]
-
-                    body = client.V1Node(
-                        spec=client.V1NodeSpec(
-                            taints=updated_taints if updated_taints else None
-                        )
-                    )
-                    v1.patch_node(node.metadata.name, body)
-
-                    expiration_readable = expiration.strftime("%Y-%m-%d %H:%M:%S UTC")
-                    logging.info(
-                        f"Removed expired cooldown taint from {node.metadata.name} "
-                        f"(expired at {expiration_readable})"
-                    )
-                    removed_count += 1
-                else:
-                    # Still cooling down
-                    remaining = (expiration - now).total_seconds() / 60
-                    logging.debug(
-                        f"Node {node.metadata.name} still in cooldown "
-                        f"({remaining:.1f} minutes remaining)"
-                    )
-
-            except Exception as e:
-                logging.warning(
-                    f"Could not parse cooldown taint value for {node.metadata.name}: {e}"
+            body = client.V1Node(
+                spec=client.V1NodeSpec(
+                    taints=updated_taints if updated_taints else None
                 )
+            )
+            v1.patch_node(node.metadata.name, body)
+
+            logging.info(
+                f"Removed consolidation cooldown taint from {node.metadata.name} "
+                f"(starting fresh consolidation cycle)"
+            )
+            removed_count += 1
 
         return removed_count
 
     except Exception as e:
-        logging.error(f"Failed to remove expired cooldown taints: {e}")
+        logging.error(f"Failed to remove cooldown taints: {e}")
         return 0
 
 

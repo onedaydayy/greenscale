@@ -243,13 +243,13 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                         # Apply consolidation cooldown taint to prevent immediate re-scheduling
                         # This prevents thrashing where decision engine immediately schedules new pods
                         # onto the evacuated node after uncordoning
+                        # Taint lasts exactly one consolidation cycle (removed at start of next cycle)
                         try:
                             from k8s_integration import apply_consolidation_cooldown_taint
-                            cooldown_minutes = int(os.getenv("CONSOLIDATION_COOLDOWN_MINUTES", "3"))
-                            if apply_consolidation_cooldown_taint(node, cooldown_minutes):
+                            if apply_consolidation_cooldown_taint(node):
                                 logging.info(
-                                    f"Applied {cooldown_minutes}-minute cooldown taint to {node} "
-                                    f"(blocks scheduling until cooldown expires)"
+                                    f"Applied cooldown taint to {node} "
+                                    f"(blocks scheduling until next consolidation cycle)"
                                 )
                         except Exception as e:
                             logging.warning(f"Failed to apply cooldown taint to {node}: {e}")
@@ -356,16 +356,16 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
             try:
                 logging.info("Running periodic consolidation analysis...")
 
-                # CRITICAL: Remove expired consolidation cooldown taints
-                # This allows nodes that were evacuated to participate in scheduling again
-                # after the cooldown period expires
+                # CRITICAL: Remove ALL consolidation cooldown taints from previous cycle
+                # This ensures cooldown lasts exactly one consolidation cycle
+                # Demo-friendly: force consolidation = clear taints immediately
                 try:
-                    from k8s_integration import remove_expired_cooldown_taints
-                    removed = remove_expired_cooldown_taints()
+                    from k8s_integration import remove_all_cooldown_taints
+                    removed = remove_all_cooldown_taints()
                     if removed > 0:
-                        logging.info(f"Removed expired cooldown taints from {removed} nodes")
+                        logging.info(f"Cleared cooldown taints from {removed} nodes (starting fresh cycle)")
                 except Exception as e:
-                    logging.warning(f"Failed to remove expired cooldown taints: {e}")
+                    logging.warning(f"Failed to clear cooldown taints: {e}")
 
                 # Check consolidation cooldown
                 if self.last_consolidation_time:

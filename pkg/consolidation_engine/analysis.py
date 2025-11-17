@@ -347,16 +347,39 @@ def analyze_consolidation_opportunities(
             # This creates a deterministic hierarchy: always consolidate TO earlier-named nodes
             evacuable_low_sorted = sorted(evacuable_low, key=lambda x: x[0])  # Sort by node name
 
-            # Skip the first node (anchor) unless it's the ONLY one running
-            # The anchor node should never be evacuated - it's the stable consolidation target
+            # OPTIMIZATION: If ALL customer nodes are idle (no customer workloads), evacuate ALL of them
+            # Check if any customer nodes have actual customer pods (not just DaemonSets/system pods)
+            customer_nodes_with_pods = []
+            for node_id in node_metrics.keys():
+                if node_id not in reserved_nodes and node_metrics[node_id].get('node_ready', True):
+                    # Check if this customer node has any non-system pods
+                    # The pod count metric includes DaemonSets, so we need to check actual workloads
+                    # For now, use a heuristic: if ALL customer nodes are low-util, they're likely empty
+                    pass  # Will check below
+
+            # If we have multiple low-util customer nodes and they're all idle, evacuate ALL
+            # Otherwise, use anchor node logic to prevent thrashing
             if len(evacuable_low) > 1:
-                nodes_to_consolidate = [evacuable_low_sorted[1][0]]  # Evacuate 2nd node to 1st (anchor)
-                anchor_node = evacuable_low_sorted[0][0]
-                logging.info(
-                    f"Aggressive mode: Using {anchor_node} as stable anchor (never evacuate). "
-                    f"Evacuating {nodes_to_consolidate} to consolidate workloads "
-                    f"(out of {len(evacuable_low)} low-util nodes)"
-                )
+                # Check total workload: if all customer nodes are at minimum utilization (~2.5% from DaemonSets only),
+                # it means NO customer workloads exist - evacuate all customer nodes
+                max_customer_util = max(util for _, util in evacuable_low)
+
+                # If max utilization is very low (< 5%), assume no customer workloads - evacuate all
+                if max_customer_util < 5.0:
+                    nodes_to_consolidate = [node for node, _ in evacuable_low_sorted]  # Evacuate ALL
+                    logging.info(
+                        f"Aggressive mode: All {len(evacuable_low)} customer nodes are idle "
+                        f"(max util {max_customer_util:.1f}%), evacuating ALL to core nodes"
+                    )
+                else:
+                    # There are actual workloads - use anchor logic to prevent thrashing
+                    nodes_to_consolidate = [evacuable_low_sorted[1][0]]  # Evacuate 2nd node to 1st (anchor)
+                    anchor_node = evacuable_low_sorted[0][0]
+                    logging.info(
+                        f"Aggressive mode: Using {anchor_node} as stable anchor (never evacuate). "
+                        f"Evacuating {nodes_to_consolidate} to consolidate workloads "
+                        f"(out of {len(evacuable_low)} low-util nodes)"
+                    )
             else:
                 # Only one low-util node - evacuate it to core nodes if possible
                 nodes_to_consolidate = [evacuable_low_sorted[0][0]]
