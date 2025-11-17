@@ -66,6 +66,16 @@ class KubernetesClient:
                 # Get zone label if exists
                 zone = node.metadata.labels.get("greenscale.io/zone", None)
 
+                # Check for taints (especially consolidation cooldown taint)
+                is_tainted = False
+                taint_info = []
+                if node.spec.taints:
+                    for taint in node.spec.taints:
+                        # Only consider NoSchedule/NoExecute taints (not PreferNoSchedule)
+                        if taint.effect in ["NoSchedule", "NoExecute"]:
+                            is_tainted = True
+                            taint_info.append(f"{taint.key}={taint.effect}")
+
                 # Get pod count and resource usage
                 pod_count, cpu_used, memory_used_gb = self._get_node_usage(name)
 
@@ -79,6 +89,8 @@ class KubernetesClient:
                         "pod_count": pod_count,
                         "status": status,
                         "zone": zone,
+                        "is_tainted": is_tainted,
+                        "taint_info": taint_info,
                     }
                 )
 

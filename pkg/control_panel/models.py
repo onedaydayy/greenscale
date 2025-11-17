@@ -14,6 +14,8 @@ class NodeStatusResponse(BaseModel):
     pod_count: int = Field(..., description="Number of pods on node")
     status: str = Field(..., description="Node status (Ready/NotReady)")
     zone: Optional[str] = Field(None, description="HVAC zone assignment")
+    is_tainted: bool = Field(False, description="Whether node has NoSchedule/NoExecute taints")
+    taint_info: List[str] = Field(default_factory=list, description="List of active taints")
 
 
 class DecisionLogEntry(BaseModel):
