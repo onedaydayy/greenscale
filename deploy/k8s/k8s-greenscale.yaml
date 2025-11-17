@@ -388,9 +388,13 @@ spec:
         - name: SIMULATE_SHUTDOWN_TIME
           value: '10'
         - name: VMENGINE_ADDR
-          value: 10.136.144.1:5209
+          value: vmengine.greenscale.svc.cluster.local:5209
         - name: PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION
           value: python
+        - name: SYNC_ENABLED
+          value: 'true'
+        - name: SYNC_INTERVAL_SECONDS
+          value: '30'
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -418,6 +422,37 @@ spec:
   - name: metrics
     port: 9000
     targetPort: 8000
+---
+# vmEngine Service - exposes host-based vmEngine to the cluster
+apiVersion: v1
+kind: Service
+metadata:
+  name: vmengine
+  namespace: greenscale
+  labels:
+    app: vmengine
+spec:
+  ports:
+  - name: grpc
+    port: 5209
+    targetPort: 5209
+    protocol: TCP
+---
+# vmEngine Endpoints - manually managed to point to host IP
+# This will be updated by deploy-greenscale-cluster.sh with the detected host IP
+# Placeholder IP: 192.0.2.1 (TEST-NET-1, reserved for documentation, non-routable)
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: vmengine
+  namespace: greenscale
+subsets:
+- addresses:
+  - ip: 192.0.2.1  # Placeholder - will be replaced by deploy script
+  ports:
+  - name: grpc
+    port: 5209
+    protocol: TCP
 ---
 apiVersion: apps/v1
 kind: Deployment
