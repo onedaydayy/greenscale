@@ -173,6 +173,19 @@ class ConsolidationEngineServicer(pb2_grpc.ConsolidationEngineServicer):
                         migration_result = migrate_pods(source_node, target_node)
 
                         if migration_result['success']:
+                            # CRITICAL: Check if there are skipped pods that would be obliterated
+                            if migration_result['pods_skipped'] > 0:
+                                logging.warning(
+                                    f"Cannot consolidate {source_node}: {migration_result['pods_skipped']} pods would be obliterated "
+                                    f"(standalone pods or reserved namespaces). Uncordoning node."
+                                )
+                                # Uncordon node to restore capacity
+                                from k8s_integration import uncordon_node
+                                uncordon_node(source_node)
+                                success = False
+                                CONSOLIDATIONS_FAILED.labels(reason="skipped_pods_present").inc()
+                                continue  # Skip this node, don't power it down
+
                             logging.info(
                                 f"Successfully migrated pods from {source_node}: "
                                 f"{migration_result['pods_migrated']} pods moved, "

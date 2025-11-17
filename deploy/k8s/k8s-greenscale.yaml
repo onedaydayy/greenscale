@@ -22,6 +22,7 @@ spec:
       labels:
         app: decision-engine
     spec:
+      serviceAccountName: greenscale-controller
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:

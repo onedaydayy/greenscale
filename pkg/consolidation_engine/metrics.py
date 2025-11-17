@@ -477,12 +477,21 @@ def get_node_metrics() -> Dict[str, Dict[str, float]]:
             if data["memory_capacity"] > 0:
                 mem_util = data["memory_requested"] / data["memory_capacity"]
 
+            # Include both ratios AND raw capacity/requested values for feasibility checks
             node_metrics[node_id] = {
                 "cpu": cpu_util,
                 "memory": mem_util,
+                "cpu_capacity": data["cpu_capacity"],
+                "memory_capacity": data["memory_capacity"],
+                "cpu_requested": data["cpu_requested"],
+                "memory_requested": data["memory_requested"],
             }
 
-            logging.info(f"Node {node_id}: CPU={cpu_util:.2%}, Memory={mem_util:.2%}")
+            logging.info(
+                f"Node {node_id}: CPU={cpu_util:.2%}, Memory={mem_util:.2%} "
+                f"(capacity={data['cpu_capacity']:.2f}CPU/{data['memory_capacity']:.2f}GB, "
+                f"requested={data['cpu_requested']:.2f}CPU/{data['memory_requested']:.2f}GB)"
+            )
 
         logging.info(f"Total nodes found via K8s API: {len(node_metrics)}")
 

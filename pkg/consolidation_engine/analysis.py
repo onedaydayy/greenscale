@@ -173,6 +173,101 @@ def query_ml_prediction(
 # CONSOLIDATION DECISION LOGIC
 # ============================================================================
 
+def check_consolidation_feasibility(
+    nodes_to_evacuate: List[str],
+    node_metrics: Dict[str, Dict[str, float]]
+) -> Tuple[bool, str]:
+    """Check if consolidation is feasible by verifying remaining cluster has capacity.
+
+    This prevents the critical bug where pods get obliterated because the
+    consolidation engine evacuates nodes without checking if there's actually
+    room elsewhere in the cluster.
+
+    Args:
+        nodes_to_evacuate: List of node IDs that would be evacuated
+        node_metrics: Dictionary mapping node_id to metrics including:
+            - 'cpu': CPU utilization ratio (0-1)
+            - 'memory': Memory utilization ratio (0-1)
+            - 'cpu_capacity': Total CPU cores
+            - 'memory_capacity': Total memory GB
+            - 'cpu_requested': Requested CPU cores
+            - 'memory_requested': Requested memory GB
+
+    Returns:
+        Tuple of (is_feasible: bool, reason: str)
+    """
+    if not nodes_to_evacuate or not node_metrics:
+        return True, "No nodes to evacuate"
+
+    # Calculate workload being evacuated (sum of requests on nodes_to_evacuate)
+    total_evac_cpu = 0.0
+    total_evac_mem = 0.0
+
+    for node_id in nodes_to_evacuate:
+        if node_id in node_metrics:
+            metrics = node_metrics[node_id]
+            total_evac_cpu += metrics.get('cpu_requested', 0.0)
+            total_evac_mem += metrics.get('memory_requested', 0.0)
+
+    # Calculate available capacity on remaining nodes (NOT being evacuated)
+    remaining_nodes = [nid for nid in node_metrics.keys() if nid not in nodes_to_evacuate]
+
+    if not remaining_nodes:
+        return False, f"No remaining nodes after evacuating {nodes_to_evacuate}"
+
+    # CRITICAL: Check if at least ONE remaining node has BOTH CPU AND memory available
+    # Kubernetes schedules pods to individual nodes, not across the cluster
+    # A pod needs BOTH resources on the SAME node
+    SAFETY_MARGIN = 0.10
+
+    can_fit = False
+    best_node = None
+    best_cpu_avail = 0.0
+    best_mem_avail = 0.0
+
+    for node_id in remaining_nodes:
+        metrics = node_metrics[node_id]
+        cpu_capacity = metrics.get('cpu_capacity', 0.0)
+        mem_capacity = metrics.get('memory_capacity', 0.0)
+        cpu_used = metrics.get('cpu_requested', 0.0)
+        mem_used = metrics.get('memory_requested', 0.0)
+
+        # Calculate available resources on this specific node
+        cpu_available = cpu_capacity - cpu_used
+        mem_available = mem_capacity - mem_used
+
+        # Apply safety margin
+        safe_cpu = cpu_available * (1 - SAFETY_MARGIN)
+        safe_mem = mem_available * (1 - SAFETY_MARGIN)
+
+        # Check if THIS node can fit the evacuated workload
+        if total_evac_cpu <= safe_cpu and total_evac_mem <= safe_mem:
+            can_fit = True
+            best_node = node_id
+            best_cpu_avail = safe_cpu
+            best_mem_avail = safe_mem
+            break  # Found a node that can fit, we're done
+
+        # Track best node for error reporting
+        if cpu_available + mem_available > best_cpu_avail + best_mem_avail:
+            best_node = node_id
+            best_cpu_avail = safe_cpu
+            best_mem_avail = safe_mem
+
+    if can_fit:
+        return True, (
+            f"Feasible: evacuating {total_evac_cpu:.2f}CPU/{total_evac_mem:.2f}GB "
+            f"can fit on node {best_node} with {best_cpu_avail:.2f}CPU/{best_mem_avail:.2f}GB available "
+            f"(after 10% safety margin)"
+        )
+    else:
+        return False, (
+            f"Would need {total_evac_cpu:.2f}CPU/{total_evac_mem:.2f}GB on a SINGLE node, "
+            f"but no remaining node has both resources. Best node {best_node} has "
+            f"{best_cpu_avail:.2f}CPU/{best_mem_avail:.2f}GB available (after 10% safety margin)"
+        )
+
+
 def analyze_consolidation_opportunities(
     node_metrics: Dict[str, Dict[str, float]],
     carbon_intensity: float,
@@ -289,5 +384,23 @@ def analyze_consolidation_opportunities(
                 "🤖 ML confirms scale-down opportunity - enabling aggressive consolidation"
             )
             ML_OVERRIDES.labels(action="scale_down").inc()
+
+    # CRITICAL: Capacity feasibility check before consolidating
+    # Verify remaining cluster can actually accept evacuated workloads
+    if nodes_to_consolidate:
+        feasible, reason = check_consolidation_feasibility(
+            nodes_to_consolidate,
+            node_metrics
+        )
+
+        if not feasible:
+            logging.warning(
+                f"Consolidation NOT feasible: {reason}. "
+                f"Would evacuate {nodes_to_consolidate} but remaining cluster lacks capacity. "
+                f"Aborting to prevent pod obliteration."
+            )
+            return [], []  # Abort consolidation
+        else:
+            logging.info(f"✓ Consolidation feasibility check passed: {reason}")
 
     return nodes_to_consolidate, target_nodes
