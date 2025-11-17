@@ -2,9 +2,10 @@
 # GreenScale Complete Cluster Deployment
 #
 # PURPOSE:
-#   Orchestrates end-to-end GreenScale deployment with 11 automated steps
+#   Orchestrates end-to-end GreenScale deployment with 12 automated steps
 #   - Deploys etcd datastore and initializes HVAC zones
 #   - Deploys all GreenScale microservices (7 services)
+#   - Auto-detects host IP and configures vmEngine connectivity
 #   - Registers nodes in Power Management Service with HVAC mappings
 #   - Deploys kube-prometheus-stack monitoring with custom dashboards
 #
@@ -38,11 +39,12 @@
 #   4. Initialize HVAC zones (3 zones + default)
 #   5. Deploy Predictive Engine PVC (local-path storage)
 #   6. Deploy GreenScale services (greenscale namespace)
-#   7. Verify Predictive Engine (init container + model loading)
-#   8. Port-forward Power Management Service (localhost:8080)
-#   9. Initialize nodes (3 nodes with zone mappings)
-#   10. Deploy monitoring stack (Helm + ServiceMonitors)
-#   11. Verify deployment and display summary
+#   7. Auto-detect host IP and configure vmEngine Endpoints
+#   8. Verify Predictive Engine (init container + model loading)
+#   9. Port-forward Power Management Service (localhost:8080)
+#   10. Initialize nodes (3 nodes with zone mappings)
+#   11. Deploy monitoring stack (Helm + ServiceMonitors)
+#   12. Verify deployment and display summary
 #
 # POST-DEPLOYMENT:
 #   - All port-forwards are cleaned up automatically
@@ -548,6 +550,83 @@ deploy_greenscale_services() {
     $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" apply -f "$(get_path_for_kubectl "${PROJECT_ROOT}/deploy/k8s/k8s-greenscale.yaml")"
 
     echo ""
+    echo "Detecting host IP for vmEngine connectivity..."
+
+    # vmEngine Connectivity Configuration
+    # ------------------------------------
+    # vmEngine runs on the host machine (not in Kubernetes) and provides VM lifecycle
+    # management via gRPC. The power-management-service needs to connect to it.
+    #
+    # Solution: Kubernetes Service + Endpoints pattern
+    # - Service: vmengine.greenscale.svc.cluster.local:5209 (DNS-based, portable)
+    # - Endpoints: Manually managed, points to host IP (auto-detected here)
+    #
+    # This approach avoids hardcoded IPs and works across different machines.
+    # The Multipass bridge IP (mpqemubr0) is where k3s VMs can reach the host.
+
+    # Detect the Multipass bridge IP (where k3s VMs connect)
+    # Try mpqemubr0 first (standard Multipass bridge interface)
+    VMENGINE_HOST_IP=$(ip -4 addr show mpqemubr0 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' || true)
+
+    # Fallback: try to detect via routing table (get the source IP used to reach k3s nodes)
+    if [ -z "$VMENGINE_HOST_IP" ]; then
+        echo "⚠ mpqemubr0 interface not found, attempting fallback detection..."
+        VMENGINE_HOST_IP=$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || true)
+    fi
+
+    if [ -z "$VMENGINE_HOST_IP" ]; then
+        echo -e "${RED}✗${NC} Failed to detect host IP for vmEngine"
+        echo "Please manually update the vmengine Endpoints in the greenscale namespace"
+        echo "Example: kubectl patch endpoints vmengine -n greenscale --type='json' -p='[{\"op\": \"replace\", \"path\": \"/subsets/0/addresses/0/ip\", \"value\":\"YOUR_IP\"}]'"
+    else
+        echo "Detected host IP: $VMENGINE_HOST_IP"
+        echo "Updating vmEngine Endpoints..."
+
+        # Update the vmengine Endpoints with the detected IP
+        $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" patch endpoints vmengine -n greenscale \
+            --type='json' \
+            -p="[{\"op\": \"replace\", \"path\": \"/subsets/0/addresses/0/ip\", \"value\":\"$VMENGINE_HOST_IP\"}]"
+
+        echo -e "${GREEN}✓${NC} vmEngine Endpoints updated to point to $VMENGINE_HOST_IP:5209"
+        echo "   Services can now access vmEngine via: vmengine.greenscale.svc.cluster.local:5209"
+
+        # Check firewall and prompt user to open port 5209
+        echo ""
+        echo -e "${YELLOW}⚠ IMPORTANT: Firewall Configuration Required${NC}"
+        echo "For vmEngine to work properly, k3s VMs must be able to reach the host on port 5209."
+        echo ""
+
+        # Detect the Multipass bridge subnet
+        MULTIPASS_SUBNET=$(ip -4 addr show mpqemubr0 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}/\d+' | sed 's/\.[0-9]*\//.0\//' || echo "10.0.0.0/8")
+
+        echo "If you have UFW firewall enabled, run this command:"
+        echo -e "${BLUE}  sudo ufw allow from $MULTIPASS_SUBNET to any port 5209 comment 'vmEngine gRPC for k3s cluster'${NC}"
+        echo ""
+        echo "Alternatively, you can temporarily disable UFW (not recommended for production):"
+        echo -e "${BLUE}  sudo ufw disable${NC}"
+        echo ""
+        echo -e "${YELLOW}Press Enter when you've configured the firewall, or Ctrl+C to exit...${NC}"
+        read -r
+
+        # Verify connectivity from a k3s node
+        echo "Verifying vmEngine connectivity from k3s-master..."
+        if multipass exec k3s-master -- bash -c "timeout 3 bash -c '</dev/tcp/$VMENGINE_HOST_IP/5209'" 2>/dev/null; then
+            echo -e "${GREEN}✓${NC} vmEngine port 5209 is reachable from k3s-master"
+        else
+            echo -e "${RED}✗${NC} vmEngine port 5209 is NOT reachable from k3s-master"
+            echo "Please check your firewall configuration and try again."
+            echo "Command to allow access: sudo ufw allow from $MULTIPASS_SUBNET to any port 5209"
+            echo ""
+            echo -e "${YELLOW}Do you want to continue anyway? (y/N)${NC}"
+            read -r response
+            if [[ ! "$response" =~ ^[Yy]$ ]]; then
+                echo "Exiting. Please configure firewall and run deployment again."
+                exit 1
+            fi
+        fi
+    fi
+
+    echo ""
     echo "Waiting for GreenScale services to be ready (parallel check)..."
 
     # Wait for all deployments to be ready in a single kubectl wait command (more efficient)
@@ -570,7 +649,7 @@ deploy_greenscale_services() {
 
 # Function to verify predictive scaling engine
 verify_predictive_engine() {
-    print_header "Step 7: Verifying Predictive Scaling Engine"
+    print_header "Step 8: Verifying Predictive Scaling Engine"
 
     echo "Checking init container logs..."
 
@@ -664,7 +743,7 @@ verify_predictive_engine() {
 
 # Function to start port-forward
 start_pms_port_forward() {
-    print_header "Step 8: Setting Up Port-Forward for Node Initialization"
+    print_header "Step 9: Setting Up Port-Forward for Node Initialization"
 
     echo "Starting port-forward for power-management-service..."
 
@@ -705,7 +784,7 @@ start_pms_port_forward() {
 
 # Function to initialize nodes
 initialize_nodes() {
-    print_header "Step 9: Initializing GreenScale Nodes"
+    print_header "Step 10: Initializing GreenScale Nodes"
 
     echo "Running init-greenscale-nodes.sh..."
 
@@ -722,7 +801,7 @@ initialize_nodes() {
 
 # Function to deploy monitoring stack
 deploy_monitoring() {
-    print_header "Step 10: Deploying Monitoring Stack"
+    print_header "Step 11: Deploying Monitoring Stack"
 
     echo "Adding Prometheus Helm repository..."
     $HELM_CMD repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true
@@ -752,7 +831,7 @@ deploy_monitoring() {
 
 # Function to verify deployment
 verify_deployment() {
-    print_header "Step 11: Verifying Deployment"
+    print_header "Step 12: Verifying Deployment"
 
     echo "Checking GreenScale pods..."
     $KUBECTL_CMD --kubeconfig "$KUBECONFIG_ARG" get pods -n greenscale
@@ -779,14 +858,24 @@ print_summary() {
     echo ""
     echo "Next steps:"
     echo ""
-    echo "1. Check pod status:"
+    echo "1. Verify vmEngine connectivity:"
+    echo "   # Check vmEngine Service exists"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG get svc -n greenscale vmengine"
+    echo ""
+    echo "   # Check vmEngine Endpoints (should point to host IP)"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG get endpoints -n greenscale vmengine -o yaml"
+    echo ""
+    echo "   # Test DNS resolution from inside cluster"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG run -it --rm debug --image=nicolaka/netshoot -n greenscale -- nslookup vmengine.greenscale.svc.cluster.local"
+    echo ""
+    echo "2. Check pod status:"
     echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG get pods -n greenscale"
     echo ""
-    echo "2. Check registered nodes:"
+    echo "3. Check registered nodes:"
     echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG -n greenscale port-forward svc/power-management-service 8080:8000 &"
     echo "   curl http://localhost:8080/nodes"
     echo ""
-    echo "3. Check Predictive Scaling Engine:"
+    echo "4. Check Predictive Scaling Engine:"
     echo "   # View PVC status"
     echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG get pvc -n greenscale predictive-model-storage"
     echo ""
@@ -805,7 +894,7 @@ print_summary() {
     echo ""
 
     if [ "$SKIP_MONITORING" != "true" ]; then
-        echo "4. Access Grafana:"
+        echo "5. Access Grafana:"
         echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG -n monitoring port-forward svc/monitoring-grafana 3000:80"
         echo "   Open: http://localhost:3000"
         echo ""
@@ -814,9 +903,10 @@ print_summary() {
         echo ""
     fi
 
-    echo "5. Check logs:"
+    echo "6. Check logs:"
     echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG logs -n greenscale deploy/decision-engine -f"
     echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG logs -n greenscale deploy/predictive-scaling-engine -f"
+    echo "   $KUBECTL_CMD --kubeconfig $KUBECONFIG_ARG logs -n greenscale deploy/power-management-service -f | grep vmEngine"
     echo ""
     echo "=================================================="
 }
