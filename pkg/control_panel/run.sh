@@ -74,6 +74,65 @@ pip install -q -r requirements.txt
 echo -e "${GREEN}✓ Dependencies installed${NC}"
 echo ""
 
+# Check and compile protobuf files if needed
+echo -e "${YELLOW}Checking protobuf files...${NC}"
+
+CONSOLIDATION_ENGINE_DIR="$PROJECT_ROOT/pkg/consolidation_engine"
+PROTO_FILES_EXIST=true
+
+# Check if proto-generated files exist in consolidation_engine directory
+if [ ! -f "$CONSOLIDATION_ENGINE_DIR/consolidation_engine_pb2.py" ] || \
+   [ ! -f "$CONSOLIDATION_ENGINE_DIR/consolidation_engine_pb2_grpc.py" ]; then
+    PROTO_FILES_EXIST=false
+fi
+
+if [ "$PROTO_FILES_EXIST" = false ]; then
+    echo -e "${YELLOW}Protobuf files not found. Compiling...${NC}"
+
+    # Navigate to consolidation_engine directory and compile protos
+    cd "$CONSOLIDATION_ENGINE_DIR"
+
+    # Compile consolidation_engine.proto
+    if [ -f "consolidation_engine.proto" ]; then
+        python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. consolidation_engine.proto
+        if [ $? -eq 0 ]; then
+            echo -e "${GREEN}✓ Compiled consolidation_engine.proto${NC}"
+        else
+            echo -e "${RED}✗ Failed to compile consolidation_engine.proto${NC}"
+            exit 1
+        fi
+    else
+        echo -e "${RED}ERROR: consolidation_engine.proto not found${NC}"
+        exit 1
+    fi
+
+    # Compile signals.proto if exists
+    if [ -f "signals.proto" ]; then
+        python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. signals.proto
+        if [ $? -eq 0 ]; then
+            echo -e "${GREEN}✓ Compiled signals.proto${NC}"
+        else
+            echo -e "${YELLOW}⚠ Failed to compile signals.proto (non-critical)${NC}"
+        fi
+    fi
+
+    # Compile predictive_scaling.proto if exists
+    if [ -f "predictive_scaling.proto" ]; then
+        python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. predictive_scaling.proto
+        if [ $? -eq 0 ]; then
+            echo -e "${GREEN}✓ Compiled predictive_scaling.proto${NC}"
+        else
+            echo -e "${YELLOW}⚠ Failed to compile predictive_scaling.proto (non-critical)${NC}"
+        fi
+    fi
+
+    cd "$SCRIPT_DIR"
+else
+    echo -e "${GREEN}✓ Protobuf files already compiled${NC}"
+fi
+
+echo ""
+
 # Start port-forwards in background
 echo -e "${YELLOW}Starting port-forwards...${NC}"
 
@@ -116,6 +175,39 @@ fi
 
 if ! $WS_OK || ! $CE_OK; then
     echo -e "${RED}ERROR: One or more port-forwards failed${NC}"
+    echo ""
+    echo -e "${YELLOW}Troubleshooting steps:${NC}"
+    echo ""
+
+    if ! $WS_OK; then
+        echo -e "${YELLOW}Workload Simulator port-forward failed.${NC}"
+        echo "1. Check if the service exists:"
+        echo "   kubectl --kubeconfig \"$KUBECONFIG\" get svc -n default workload-simulator"
+        echo ""
+        echo "2. Check if pods are running:"
+        echo "   kubectl --kubeconfig \"$KUBECONFIG\" get pods -n default -l app=workload-simulator"
+        echo ""
+        echo "3. If no pods exist, redeploy the service:"
+        echo "   kubectl --kubeconfig \"$KUBECONFIG\" apply -f deploy/k8s/k8s-greenscale.yaml"
+        echo ""
+    fi
+
+    if ! $CE_OK; then
+        echo -e "${YELLOW}Consolidation Engine port-forward failed.${NC}"
+        echo "1. Check if the service exists:"
+        echo "   kubectl --kubeconfig \"$KUBECONFIG\" get svc -n greenscale consolidation-engine"
+        echo ""
+        echo "2. Check if pods are running:"
+        echo "   kubectl --kubeconfig \"$KUBECONFIG\" get pods -n greenscale -l app=consolidation-engine"
+        echo ""
+        echo "3. If no pods exist, redeploy the service:"
+        echo "   kubectl --kubeconfig \"$KUBECONFIG\" apply -f deploy/k8s/k8s-greenscale.yaml"
+        echo ""
+        echo "4. Check pod logs for errors:"
+        echo "   kubectl --kubeconfig \"$KUBECONFIG\" logs -n greenscale -l app=consolidation-engine --tail=50"
+        echo ""
+    fi
+
     exit 1
 fi
 
