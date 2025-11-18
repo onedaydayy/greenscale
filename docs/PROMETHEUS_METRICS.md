@@ -537,23 +537,6 @@ increase(consolidation_engine_energy_saved_kwh[24h])
 
 # Cost savings rate ($/hour)
 rate(consolidation_engine_cost_saved_usd[1h])
-
-# Carbon intensity by location
-avg by (location) (greenscale_carbon_intensity_gco2_kwh)
-
-# HVAC efficiency by zone
-avg by (zone_id) (greenscale_hvac_cooling_efficiency)
-
-# Total HVAC energy consumption
-sum(greenscale_hvac_energy_consumption_kwh)
-
-# Carbon emissions (gCO2)
-sum(greenscale_total_energy_consumption_kwh) *
-avg(greenscale_carbon_intensity_gco2_kwh)
-
-# Carbon savings (gCO2)
-sum(increase(consolidation_engine_energy_saved_kwh[1h])) *
-avg(greenscale_carbon_intensity_gco2_kwh)
 ```
 
 ### Cluster Resource Utilization
@@ -593,16 +576,6 @@ rate(consolidation_engine_consolidations_total{status="success"}[1h])
 ### Power Management
 
 ```promql
-# Node power state distribution
-count by (value) (greenscale_node_power_state)
-# 0=off, 1=on, 2=standby
-
-# Total power consumption (kW)
-sum(greenscale_node_power_consumption_watts) / 1000
-
-# Power consumption by zone
-sum by (zone) (greenscale_node_power_consumption_watts) / 1000
-
 # Power actions by type
 sum by (action) (rate(pms_actions_total[5m]))
 
@@ -615,46 +588,6 @@ increase(pms_actions_total{action="power_on"}[1h])
 
 # Power-off operations per hour
 increase(pms_actions_total{action="power_off"}[1h])
-
-# Average node power consumption
-avg(greenscale_node_power_consumption_watts)
-
-# Power usage effectiveness (PUE) approximation
-sum(greenscale_total_energy_consumption_kwh) /
-sum(greenscale_node_power_consumption_watts / 1000)
-```
-
-### HVAC & Thermal Monitoring
-
-```promql
-# Temperature by zone
-avg by (zone_id) (greenscale_hvac_temperature_celsius)
-
-# Maximum temperature across zones
-max(greenscale_hvac_temperature_celsius)
-
-# Zones exceeding temperature threshold
-count(greenscale_hvac_temperature_celsius > 28)
-
-# Temperature variance
-max(greenscale_hvac_temperature_celsius) -
-min(greenscale_hvac_temperature_celsius)
-
-# Humidity by zone
-avg by (zone_id) (greenscale_hvac_humidity_percent)
-
-# Humidity range
-max(greenscale_hvac_humidity_percent) -
-min(greenscale_hvac_humidity_percent)
-
-# Total HVAC energy consumption
-sum(greenscale_hvac_energy_consumption_kwh)
-
-# HVAC energy per zone
-sum by (zone_id) (greenscale_hvac_energy_consumption_kwh)
-
-# Average cooling efficiency
-avg(greenscale_hvac_cooling_efficiency)
 ```
 
 ### Cross-Service Health Correlation
@@ -696,9 +629,6 @@ histogram_quantile(0.95,
   rate(decision_engine_rpc_latency_seconds_bucket[5m])
 ) > 1.0
 
-# High temperature in HVAC zone
-greenscale_hvac_temperature_celsius > 30
-
 # Integration failure
 consolidation_engine_integration_health{service="prometheus"} == 0
 
@@ -711,9 +641,6 @@ decision_engine_cluster_cpu_utilization_ratio > 0.9
 
 # Memory pressure
 consolidation_engine_cluster_memory_utilization_ratio > 0.85
-
-# High power consumption (>5kW)
-sum(greenscale_node_power_consumption_watts) / 1000 > 5
 
 # Excessive power actions
 rate(pms_actions_total[5m]) > 10
@@ -754,31 +681,21 @@ rate(pms_actions_total[5m]) > 10
 
 ### Dashboard 2: Energy & Sustainability
 
-**Purpose:** Track energy savings, carbon intensity, and environmental impact
+**Purpose:** Track energy savings and cost reduction
 
 **Panels:**
-1. **Carbon Intensity Trends** (graph)
-   - Query: `greenscale_carbon_intensity_gco2_kwh`
-
-2. **Energy Savings Over Time** (graph)
+1. **Energy Savings Over Time** (graph)
    - Query: `increase(consolidation_engine_energy_saved_kwh[1h])`
 
-3. **Cost Savings** (stat)
+2. **Cost Savings** (stat)
    - Total: `consolidation_engine_cost_saved_usd`
    - Rate: `rate(consolidation_engine_cost_saved_usd[1h])`
 
-4. **HVAC Efficiency by Zone** (bar gauge)
-   - Query: `avg by (zone_id) (greenscale_hvac_cooling_efficiency)`
+3. **Carbon Intensity** (gauge)
+   - Query: `consolidation_engine_last_carbon_g_per_kwh`
 
-5. **Power Consumption by Zone** (pie chart)
-   - Query: `sum by (zone) (greenscale_node_power_consumption_watts)`
-
-6. **Total Cluster Energy** (stat)
-   - Query: `greenscale_total_energy_consumption_kwh`
-
-7. **Carbon Emissions vs Savings** (graph)
-   - Emissions: `sum(greenscale_total_energy_consumption_kwh) * avg(greenscale_carbon_intensity_gco2_kwh)`
-   - Savings: `sum(increase(consolidation_engine_energy_saved_kwh[1h])) * avg(greenscale_carbon_intensity_gco2_kwh)`
+4. **Zone Temperature** (gauge)
+   - Query: `consolidation_engine_last_zone_temperature_c`
 
 ### Dashboard 3: Consolidation Operations
 
@@ -832,31 +749,21 @@ rate(pms_actions_total[5m]) > 10
 
 ### Dashboard 5: Infrastructure Health
 
-**Purpose:** Monitor nodes, power states, and infrastructure metrics
+**Purpose:** Monitor cluster resources and infrastructure metrics
 
 **Panels:**
-1. **Node Power States** (stat)
-   - Running: `count(greenscale_node_power_state == 1)`
-   - Stopped: `count(greenscale_node_power_state == 0)`
-   - Standby: `count(greenscale_node_power_state == 2)`
+1. **Cluster CPU Utilization** (gauge)
+   - Query: `decision_engine_cluster_cpu_utilization_ratio * 100`
 
-2. **Per-Node Resource Utilization** (table)
-   - CPU: `avg by (node_id) (greenscale_node_cpu_utilization_percent)`
-   - Memory: `avg by (node_id) (greenscale_node_memory_utilization_percent)`
+2. **Cluster Memory Utilization** (gauge)
+   - Query: `consolidation_engine_cluster_memory_utilization_ratio * 100`
 
-3. **HVAC Zone Temperatures** (graph)
-   - Query: `avg by (zone_id) (greenscale_hvac_temperature_celsius)`
+3. **Power Management Actions** (graph)
+   - Query: `sum by (action, status) (rate(pms_actions_total[5m]))`
 
-4. **Power Consumption Trends** (graph)
-   - Total: `sum(greenscale_node_power_consumption_watts) / 1000`
-   - By zone: `sum by (zone) (greenscale_node_power_consumption_watts) / 1000`
-
-5. **Node Capacity Metrics** (bar gauge)
-   - CPU Cores: `sum by (node_id) (greenscale_node_cpu_cores_total)`
-   - Memory GB: `sum by (node_id) (greenscale_node_memory_gb_total)`
-
-6. **Power Management Actions** (graph)
-   - Query: `sum by (action) (rate(pms_actions_total[5m]))`
+4. **Nodes Running vs Stopped** (stat)
+   - Running: `pms_nodes_running`
+   - Stopped: `pms_nodes_stopped`
 
 ---
 
