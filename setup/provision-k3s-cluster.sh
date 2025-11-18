@@ -209,14 +209,112 @@ echo "Step 2: Installing k3s on master node"
 echo "=================================================="
 
 echo "Installing k3s server on k3s-master..."
-# Install k3s with TLS SAN for hostname to allow stable connectivity
-$MULTIPASS_CMD exec k3s-master -- sudo sh -c "curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC='server --write-kubeconfig-mode=644 --tls-san=k3s-master.mshome.net' sh -"
 
-# Wait for k3s to be ready
+# Install k3s with error checking and fallback
+echo "  Downloading and installing k3s..."
+
+# Try primary installation method
+# Use bash with pipefail to catch errors in the pipeline
+$MULTIPASS_CMD exec k3s-master -- sudo bash -c "set -o pipefail; curl -fsSL https://get.k3s.io | INSTALL_K3S_EXEC='server --write-kubeconfig-mode=644 --tls-san=k3s-master.mshome.net' sh -"
+PRIMARY_RESULT=$?
+
+if [ $PRIMARY_RESULT -eq 0 ]; then
+    echo "  ✓ k3s installation completed (primary method)"
+else
+    echo "  ✗ Primary installation method failed (get.k3s.io may be down)"
+    echo "  Trying fallback: GitHub raw install script..."
+
+    # Fallback: Use GitHub raw install script directly
+    $MULTIPASS_CMD exec k3s-master -- sudo bash -c "set -o pipefail; curl -fsSL https://raw.githubusercontent.com/k3s-io/k3s/master/install.sh | INSTALL_K3S_EXEC='server --write-kubeconfig-mode=644 --tls-san=k3s-master.mshome.net' sh -"
+    FALLBACK_RESULT=$?
+
+    if [ $FALLBACK_RESULT -eq 0 ]; then
+        echo "  ✓ k3s installed successfully (GitHub fallback)"
+    else
+        echo ""
+        echo "ERROR: k3s installation failed!"
+        echo ""
+        echo "Both installation methods failed:"
+        echo "  - Primary: get.k3s.io (likely HTTP 500 - server down)"
+        echo "  - Fallback: GitHub raw script (also failed)"
+        echo ""
+        echo "This indicates either:"
+        echo "  1. k3s installation servers are experiencing widespread outage"
+        echo "  2. VM has no internet connectivity"
+        echo "  3. GitHub/k3s infrastructure issues"
+        echo ""
+        echo "Troubleshooting:"
+        echo "  • Check k3s status: curl -I https://get.k3s.io"
+        echo "  • Check GitHub: curl -I https://github.com"
+        echo "  • Test VM connectivity: multipass exec k3s-master -- ping -c 3 8.8.8.8"
+        echo "  • Wait 15-30 minutes and try again (service outages usually resolve quickly)"
+        echo ""
+        echo "Alternative: You can try manually installing k3s later:"
+        echo "  multipass shell k3s-master"
+        echo "  curl -sfL https://get.k3s.io | sh -s - server --write-kubeconfig-mode=644"
+        echo ""
+        exit 1
+    fi
+fi
+
+# Wait for k3s to be ready with robust polling
 echo "Waiting for k3s to initialize..."
-sleep 10
 
-echo "✓ k3s server installed"
+MAX_WAIT=120
+WAIT_COUNT=0
+
+# Step 1: Wait for k3s systemd service to be active
+echo -n "  Waiting for k3s service to start"
+while [ $WAIT_COUNT -lt $MAX_WAIT ]; do
+    if $MULTIPASS_CMD exec k3s-master -- sudo systemctl is-active k3s &>/dev/null; then
+        echo ""
+        echo "  ✓ k3s service is active"
+        break
+    fi
+    echo -n "."
+    sleep 2
+    WAIT_COUNT=$((WAIT_COUNT + 2))
+done
+
+if [ $WAIT_COUNT -ge $MAX_WAIT ]; then
+    echo ""
+    echo "ERROR: k3s service failed to start within $MAX_WAIT seconds"
+    echo ""
+    echo "Checking k3s service status:"
+    $MULTIPASS_CMD exec k3s-master -- sudo systemctl status k3s --no-pager || true
+    echo ""
+    echo "Recent k3s logs:"
+    $MULTIPASS_CMD exec k3s-master -- sudo journalctl -u k3s -n 50 --no-pager || true
+    exit 1
+fi
+
+# Step 2: Wait for node token file to be created
+echo -n "  Waiting for node token file"
+WAIT_COUNT=0
+while [ $WAIT_COUNT -lt $MAX_WAIT ]; do
+    if $MULTIPASS_CMD exec k3s-master -- sudo test -f /var/lib/rancher/k3s/server/node-token 2>/dev/null; then
+        echo ""
+        echo "  ✓ Node token file created"
+        break
+    fi
+    echo -n "."
+    sleep 2
+    WAIT_COUNT=$((WAIT_COUNT + 2))
+done
+
+if [ $WAIT_COUNT -ge $MAX_WAIT ]; then
+    echo ""
+    echo "ERROR: Node token file not created within $MAX_WAIT seconds"
+    echo ""
+    echo "Checking k3s server directory:"
+    $MULTIPASS_CMD exec k3s-master -- sudo ls -la /var/lib/rancher/k3s/server/ 2>/dev/null || true
+    echo ""
+    echo "Checking k3s service status:"
+    $MULTIPASS_CMD exec k3s-master -- sudo systemctl status k3s --no-pager || true
+    exit 1
+fi
+
+echo "✓ k3s server installed and ready"
 echo ""
 
 echo "=================================================="
@@ -234,20 +332,49 @@ echo "=================================================="
 echo "Step 4: Joining agent nodes to cluster (parallel)"
 echo "=================================================="
 
-# Join agents in parallel
+# Join agents in parallel with error handling
+echo "Joining agent nodes to cluster (with fallback)..."
 {
-    echo "Joining k3s-agent1 to cluster..."
-    $MULTIPASS_CMD exec k3s-agent1 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -" && echo "✓ k3s-agent1 joined" &
+    # Agent 1
+    {
+        echo "  Joining k3s-agent1 to cluster..."
+        if $MULTIPASS_CMD exec k3s-agent1 -- sudo bash -c "set -o pipefail; curl -fsSL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"; then
+            echo "  ✓ k3s-agent1 joined (primary method)"
+        elif $MULTIPASS_CMD exec k3s-agent1 -- sudo bash -c "set -o pipefail; curl -fsSL https://raw.githubusercontent.com/k3s-io/k3s/master/install.sh | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"; then
+            echo "  ✓ k3s-agent1 joined (GitHub fallback)"
+        else
+            echo "  ✗ k3s-agent1 join failed"
+            exit 1
+        fi
+    } &
     pid_agent1=$!
 
-    echo "Joining k3s-agent2 to cluster..."
-    $MULTIPASS_CMD exec k3s-agent2 -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -" && echo "✓ k3s-agent2 joined" &
+    # Agent 2
+    {
+        echo "  Joining k3s-agent2 to cluster..."
+        if $MULTIPASS_CMD exec k3s-agent2 -- sudo bash -c "set -o pipefail; curl -fsSL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"; then
+            echo "  ✓ k3s-agent2 joined (primary method)"
+        elif $MULTIPASS_CMD exec k3s-agent2 -- sudo bash -c "set -o pipefail; curl -fsSL https://raw.githubusercontent.com/k3s-io/k3s/master/install.sh | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"; then
+            echo "  ✓ k3s-agent2 joined (GitHub fallback)"
+        else
+            echo "  ✗ k3s-agent2 join failed"
+            exit 1
+        fi
+    } &
     pid_agent2=$!
 
     # Wait for both joins to complete
-    wait $pid_agent1
-    wait $pid_agent2
+    wait $pid_agent1 && wait $pid_agent2
 }
+AGENT_RESULT=$?
+
+if [ $AGENT_RESULT -ne 0 ]; then
+    echo ""
+    echo "ERROR: One or more agent nodes failed to join the cluster"
+    echo "This is likely due to k3s installation servers being down (Cloudflare outage)"
+    exit 1
+fi
+
 echo ""
 
 # Provision and join customer VMs if requested
@@ -273,23 +400,37 @@ if [ "$CUSTOMER_VMS" -gt 0 ]; then
     echo "✓ All $CUSTOMER_VMS customer VM(s) provisioned"
     echo ""
 
-    # Phase 2: Join all VMs to cluster in parallel
-    echo "Joining customer VMs to cluster (parallel)..."
+    # Phase 2: Join all VMs to cluster in parallel (with fallback)
+    echo "Joining customer VMs to cluster (with fallback)..."
     pids=()
     for i in $(seq 1 $CUSTOMER_VMS); do
         VM_NAME="k3s-client-$i"
         {
             echo "  Joining $VM_NAME to cluster..."
-            $MULTIPASS_CMD exec "$VM_NAME" -- sh -c "curl -sfL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"
-            echo "  ✓ $VM_NAME joined to cluster"
+            if $MULTIPASS_CMD exec "$VM_NAME" -- sudo bash -c "set -o pipefail; curl -fsSL https://get.k3s.io | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"; then
+                echo "  ✓ $VM_NAME joined (primary method)"
+            elif $MULTIPASS_CMD exec "$VM_NAME" -- sudo bash -c "set -o pipefail; curl -fsSL https://raw.githubusercontent.com/k3s-io/k3s/master/install.sh | K3S_URL=https://$MASTER_IP:6443 K3S_TOKEN=$TOKEN sh -"; then
+                echo "  ✓ $VM_NAME joined (GitHub fallback)"
+            else
+                echo "  ✗ $VM_NAME join failed"
+                exit 1
+            fi
         } &
         pids+=($!)
     done
 
     # Wait for all joins to complete
+    JOIN_FAILED=0
     for pid in "${pids[@]}"; do
-        wait $pid
+        wait $pid || JOIN_FAILED=1
     done
+
+    if [ $JOIN_FAILED -eq 1 ]; then
+        echo ""
+        echo "ERROR: One or more customer VMs failed to join the cluster"
+        echo "This is likely due to k3s installation servers being down (Cloudflare outage)"
+        exit 1
+    fi
 
     echo ""
     echo "✓ All $CUSTOMER_VMS customer VM(s) joined to cluster"
@@ -332,7 +473,38 @@ echo "=================================================="
 
 # Wait for nodes to be ready before labeling
 echo "Waiting for all nodes to be ready..."
-sleep 10
+
+# Use kubectl wait for robust node readiness check
+MAX_WAIT=180
+echo -n "  Waiting for nodes to register and become ready"
+WAIT_COUNT=0
+
+# Expected nodes: 3 core + customer VMs
+EXPECTED_NODES=$((3 + CUSTOMER_VMS))
+
+while [ $WAIT_COUNT -lt $MAX_WAIT ]; do
+    # Count how many nodes are Ready
+    READY_NODES=$($KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml get nodes --no-headers 2>/dev/null | grep -c " Ready " || echo 0)
+
+    if [ "$READY_NODES" -ge "$EXPECTED_NODES" ]; then
+        echo ""
+        echo "  ✓ All $EXPECTED_NODES nodes are ready"
+        break
+    fi
+
+    echo -n "."
+    sleep 3
+    WAIT_COUNT=$((WAIT_COUNT + 3))
+done
+
+if [ $WAIT_COUNT -ge $MAX_WAIT ]; then
+    echo ""
+    echo "WARNING: Not all nodes became ready within $MAX_WAIT seconds"
+    echo "Current node status:"
+    $KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml get nodes || true
+    echo ""
+    echo "Continuing anyway (nodes may still be initializing)..."
+fi
 
 # Label all nodes in parallel
 echo "Labeling nodes (parallel)..."
@@ -362,9 +534,7 @@ echo "=================================================="
 echo "Step 6: Verifying cluster"
 echo "=================================================="
 
-echo "Waiting for nodes to be ready..."
-sleep 15
-
+# Final verification - nodes should already be ready from previous step
 echo ""
 echo "Cluster Nodes:"
 $KUBECTL_CMD --kubeconfig=k3s-kubeconfig.yaml get nodes -o wide
