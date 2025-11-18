@@ -23,8 +23,6 @@ obj/
 *.runtimeconfig.json
 
 # Documentation
-**/pkg/consolidation_engine/docs/
-**/pkg/consolidation_engine/README.md
 *.txt
 *.ps1
 __pycache__/

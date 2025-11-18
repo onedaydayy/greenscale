@@ -10,7 +10,6 @@ This document provides a comprehensive reference for all Prometheus metrics expo
   - [Consolidation Engine](#consolidation-engine)
   - [Sustainability Signals](#sustainability-signals)
   - [Power Management Service](#power-management-service)
-  - [GreenScale Exporter](#greenscale-exporter)
 - [Standard Metrics](#standard-metrics)
 - [Infrastructure Metrics](#infrastructure-metrics)
 - [PromQL Query Library](#promql-query-library)
@@ -35,7 +34,6 @@ GreenScale services expose Prometheus metrics for observability and monitoring. 
 | Consolidation Engine | 9000 | `/metrics` | `greenscale` |
 | Sustainability Signals | 9001 | `/metrics` | `greenscale` |
 | Power Management Service | 8000 | `/metrics` | `greenscale` |
-| GreenScale Exporter | 9100 | `/metrics` | N/A (standalone) |
 
 ### ServiceMonitor Configuration
 
@@ -371,102 +369,6 @@ pms_nodes_stopped
 
 ---
 
-### GreenScale Exporter
-
-**Service:** `greenscale-exporter` (standalone, port 9100)
-**Source:** `monitoring/greenscale_exporter.py`
-
-Custom exporter that scrapes etcd for node and HVAC zone data and exposes comprehensive GreenScale-specific metrics.
-
-#### HVAC Zone Metrics
-
-| Metric Name | Type | Labels | Description |
-|-------------|------|--------|-------------|
-| `greenscale_hvac_temperature_celsius` | Gauge | `zone_id`, `location` | Current temperature in HVAC zone |
-| `greenscale_hvac_humidity_percent` | Gauge | `zone_id`, `location` | Current humidity percentage |
-| `greenscale_hvac_energy_consumption_kwh` | Gauge | `zone_id`, `location` | Energy consumption of HVAC system |
-| `greenscale_hvac_cooling_efficiency` | Gauge | `zone_id` | HVAC cooling efficiency ratio |
-
-**Example Queries:**
-```promql
-# Temperature by zone
-avg by (zone_id) (greenscale_hvac_temperature_celsius)
-
-# Zones exceeding temperature threshold
-count(greenscale_hvac_temperature_celsius > 28)
-
-# Total HVAC energy consumption
-sum(greenscale_hvac_energy_consumption_kwh)
-
-# Average humidity
-avg(greenscale_hvac_humidity_percent)
-
-# Efficiency by zone
-avg by (zone_id) (greenscale_hvac_cooling_efficiency)
-```
-
-#### Node Power Management Metrics
-
-| Metric Name | Type | Labels | Description |
-|-------------|------|--------|-------------|
-| `greenscale_node_power_state` | Gauge | `node_id`, `zone`, `vm_name` | Node power state (0=off, 1=on, 2=standby) |
-| `greenscale_node_power_consumption_watts` | Gauge | `node_id`, `zone` | Current power consumption in watts |
-| `greenscale_node_cpu_cores_total` | Gauge | `node_id` | Total CPU cores available |
-| `greenscale_node_memory_gb_total` | Gauge | `node_id` | Total memory in GB |
-| `greenscale_node_cpu_utilization_percent` | Gauge | `node_id`, `zone` | CPU utilization percentage (0-100) |
-| `greenscale_node_memory_utilization_percent` | Gauge | `node_id`, `zone` | Memory utilization percentage (0-100) |
-
-**Example Queries:**
-```promql
-# Node power state distribution
-count by (value) (greenscale_node_power_state)
-
-# Total power consumption (in kW)
-sum(greenscale_node_power_consumption_watts{power_state="1"}) / 1000
-
-# Power consumption by zone
-sum by (zone) (greenscale_node_power_consumption_watts)
-
-# Total cluster capacity
-sum(greenscale_node_cpu_cores_total)
-sum(greenscale_node_memory_gb_total)
-
-# Per-node CPU utilization
-avg by (node_id) (greenscale_node_cpu_utilization_percent)
-
-# Average cluster utilization
-avg(greenscale_node_cpu_utilization_percent)
-avg(greenscale_node_memory_utilization_percent)
-```
-
-#### Environmental Metrics
-
-| Metric Name | Type | Labels | Description |
-|-------------|------|--------|-------------|
-| `greenscale_carbon_intensity_gco2_kwh` | Gauge | `location`, `provider` | Current carbon intensity (gCO2/kWh) |
-| `greenscale_total_energy_consumption_kwh` | Gauge | `cluster` | Total cluster energy consumption |
-| `greenscale_energy_savings_kwh_total` | Counter | `strategy` | Total energy saved (by strategy) |
-
-**Example Queries:**
-```promql
-# Current carbon intensity
-greenscale_carbon_intensity_gco2_kwh
-
-# Carbon intensity by location
-avg by (location) (greenscale_carbon_intensity_gco2_kwh)
-
-# Total cluster energy consumption
-greenscale_total_energy_consumption_kwh
-
-# Energy savings rate
-rate(greenscale_energy_savings_kwh_total[1h])
-
-# Total savings by strategy
-sum by (strategy) (greenscale_energy_savings_kwh_total)
-```
-
----
-
 ## Standard Metrics
 
 All Python-based services automatically expose standard Prometheus metrics via `prometheus_client`.
@@ -635,23 +537,6 @@ increase(consolidation_engine_energy_saved_kwh[24h])
 
 # Cost savings rate ($/hour)
 rate(consolidation_engine_cost_saved_usd[1h])
-
-# Carbon intensity by location
-avg by (location) (greenscale_carbon_intensity_gco2_kwh)
-
-# HVAC efficiency by zone
-avg by (zone_id) (greenscale_hvac_cooling_efficiency)
-
-# Total HVAC energy consumption
-sum(greenscale_hvac_energy_consumption_kwh)
-
-# Carbon emissions (gCO2)
-sum(greenscale_total_energy_consumption_kwh) *
-avg(greenscale_carbon_intensity_gco2_kwh)
-
-# Carbon savings (gCO2)
-sum(increase(consolidation_engine_energy_saved_kwh[1h])) *
-avg(greenscale_carbon_intensity_gco2_kwh)
 ```
 
 ### Cluster Resource Utilization
@@ -662,26 +547,6 @@ decision_engine_cluster_cpu_utilization_ratio * 100
 
 # Cluster memory utilization (from Consolidation Engine)
 consolidation_engine_cluster_memory_utilization_ratio * 100
-
-# Per-node CPU utilization (from GreenScale Exporter)
-avg by (node_id) (greenscale_node_cpu_utilization_percent)
-
-# Per-node memory utilization
-avg by (node_id) (greenscale_node_memory_utilization_percent)
-
-# Total cluster capacity
-sum(greenscale_node_cpu_cores_total) # CPU cores
-sum(greenscale_node_memory_gb_total) # Memory GB
-
-# Available capacity
-sum(greenscale_node_cpu_cores_total) *
-(1 - avg(greenscale_node_cpu_utilization_percent) / 100)
-
-# Nodes above 80% CPU utilization
-count(greenscale_node_cpu_utilization_percent > 80)
-
-# Nodes above 90% memory utilization
-count(greenscale_node_memory_utilization_percent > 90)
 ```
 
 ### Consolidation Operations
@@ -711,16 +576,6 @@ rate(consolidation_engine_consolidations_total{status="success"}[1h])
 ### Power Management
 
 ```promql
-# Node power state distribution
-count by (value) (greenscale_node_power_state)
-# 0=off, 1=on, 2=standby
-
-# Total power consumption (kW)
-sum(greenscale_node_power_consumption_watts) / 1000
-
-# Power consumption by zone
-sum by (zone) (greenscale_node_power_consumption_watts) / 1000
-
 # Power actions by type
 sum by (action) (rate(pms_actions_total[5m]))
 
@@ -733,46 +588,6 @@ increase(pms_actions_total{action="power_on"}[1h])
 
 # Power-off operations per hour
 increase(pms_actions_total{action="power_off"}[1h])
-
-# Average node power consumption
-avg(greenscale_node_power_consumption_watts)
-
-# Power usage effectiveness (PUE) approximation
-sum(greenscale_total_energy_consumption_kwh) /
-sum(greenscale_node_power_consumption_watts / 1000)
-```
-
-### HVAC & Thermal Monitoring
-
-```promql
-# Temperature by zone
-avg by (zone_id) (greenscale_hvac_temperature_celsius)
-
-# Maximum temperature across zones
-max(greenscale_hvac_temperature_celsius)
-
-# Zones exceeding temperature threshold
-count(greenscale_hvac_temperature_celsius > 28)
-
-# Temperature variance
-max(greenscale_hvac_temperature_celsius) -
-min(greenscale_hvac_temperature_celsius)
-
-# Humidity by zone
-avg by (zone_id) (greenscale_hvac_humidity_percent)
-
-# Humidity range
-max(greenscale_hvac_humidity_percent) -
-min(greenscale_hvac_humidity_percent)
-
-# Total HVAC energy consumption
-sum(greenscale_hvac_energy_consumption_kwh)
-
-# HVAC energy per zone
-sum by (zone_id) (greenscale_hvac_energy_consumption_kwh)
-
-# Average cooling efficiency
-avg(greenscale_hvac_cooling_efficiency)
 ```
 
 ### Cross-Service Health Correlation
@@ -814,9 +629,6 @@ histogram_quantile(0.95,
   rate(decision_engine_rpc_latency_seconds_bucket[5m])
 ) > 1.0
 
-# High temperature in HVAC zone
-greenscale_hvac_temperature_celsius > 30
-
 # Integration failure
 consolidation_engine_integration_health{service="prometheus"} == 0
 
@@ -829,9 +641,6 @@ decision_engine_cluster_cpu_utilization_ratio > 0.9
 
 # Memory pressure
 consolidation_engine_cluster_memory_utilization_ratio > 0.85
-
-# High power consumption (>5kW)
-sum(greenscale_node_power_consumption_watts) / 1000 > 5
 
 # Excessive power actions
 rate(pms_actions_total[5m]) > 10
@@ -872,31 +681,21 @@ rate(pms_actions_total[5m]) > 10
 
 ### Dashboard 2: Energy & Sustainability
 
-**Purpose:** Track energy savings, carbon intensity, and environmental impact
+**Purpose:** Track energy savings and cost reduction
 
 **Panels:**
-1. **Carbon Intensity Trends** (graph)
-   - Query: `greenscale_carbon_intensity_gco2_kwh`
-
-2. **Energy Savings Over Time** (graph)
+1. **Energy Savings Over Time** (graph)
    - Query: `increase(consolidation_engine_energy_saved_kwh[1h])`
 
-3. **Cost Savings** (stat)
+2. **Cost Savings** (stat)
    - Total: `consolidation_engine_cost_saved_usd`
    - Rate: `rate(consolidation_engine_cost_saved_usd[1h])`
 
-4. **HVAC Efficiency by Zone** (bar gauge)
-   - Query: `avg by (zone_id) (greenscale_hvac_cooling_efficiency)`
+3. **Carbon Intensity** (gauge)
+   - Query: `consolidation_engine_last_carbon_g_per_kwh`
 
-5. **Power Consumption by Zone** (pie chart)
-   - Query: `sum by (zone) (greenscale_node_power_consumption_watts)`
-
-6. **Total Cluster Energy** (stat)
-   - Query: `greenscale_total_energy_consumption_kwh`
-
-7. **Carbon Emissions vs Savings** (graph)
-   - Emissions: `sum(greenscale_total_energy_consumption_kwh) * avg(greenscale_carbon_intensity_gco2_kwh)`
-   - Savings: `sum(increase(consolidation_engine_energy_saved_kwh[1h])) * avg(greenscale_carbon_intensity_gco2_kwh)`
+4. **Zone Temperature** (gauge)
+   - Query: `consolidation_engine_last_zone_temperature_c`
 
 ### Dashboard 3: Consolidation Operations
 
@@ -950,31 +749,21 @@ rate(pms_actions_total[5m]) > 10
 
 ### Dashboard 5: Infrastructure Health
 
-**Purpose:** Monitor nodes, power states, and infrastructure metrics
+**Purpose:** Monitor cluster resources and infrastructure metrics
 
 **Panels:**
-1. **Node Power States** (stat)
-   - Running: `count(greenscale_node_power_state == 1)`
-   - Stopped: `count(greenscale_node_power_state == 0)`
-   - Standby: `count(greenscale_node_power_state == 2)`
+1. **Cluster CPU Utilization** (gauge)
+   - Query: `decision_engine_cluster_cpu_utilization_ratio * 100`
 
-2. **Per-Node Resource Utilization** (table)
-   - CPU: `avg by (node_id) (greenscale_node_cpu_utilization_percent)`
-   - Memory: `avg by (node_id) (greenscale_node_memory_utilization_percent)`
+2. **Cluster Memory Utilization** (gauge)
+   - Query: `consolidation_engine_cluster_memory_utilization_ratio * 100`
 
-3. **HVAC Zone Temperatures** (graph)
-   - Query: `avg by (zone_id) (greenscale_hvac_temperature_celsius)`
+3. **Power Management Actions** (graph)
+   - Query: `sum by (action, status) (rate(pms_actions_total[5m]))`
 
-4. **Power Consumption Trends** (graph)
-   - Total: `sum(greenscale_node_power_consumption_watts) / 1000`
-   - By zone: `sum by (zone) (greenscale_node_power_consumption_watts) / 1000`
-
-5. **Node Capacity Metrics** (bar gauge)
-   - CPU Cores: `sum by (node_id) (greenscale_node_cpu_cores_total)`
-   - Memory GB: `sum by (node_id) (greenscale_node_memory_gb_total)`
-
-6. **Power Management Actions** (graph)
-   - Query: `sum by (action) (rate(pms_actions_total[5m]))`
+4. **Nodes Running vs Stopped** (stat)
+   - Running: `pms_nodes_running`
+   - Stopped: `pms_nodes_stopped`
 
 ---
 
@@ -1007,15 +796,6 @@ rate(pms_actions_total[5m]) > 10
 | `pms_actions_total` | Counter | Power control tracking |
 | `pms_nodes_running` | Gauge | Node availability |
 | `pms_nodes_stopped` | Gauge | Idle capacity |
-
-### GreenScale Exporter Quick Ref
-
-| Metric | Type | Use Case |
-|--------|------|----------|
-| `greenscale_hvac_temperature_celsius` | Gauge | Thermal monitoring |
-| `greenscale_node_power_consumption_watts` | Gauge | Power tracking |
-| `greenscale_carbon_intensity_gco2_kwh` | Gauge | Carbon awareness |
-| `greenscale_energy_savings_kwh_total` | Counter | Efficiency gains |
 
 ---
 

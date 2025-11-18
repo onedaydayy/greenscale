@@ -64,8 +64,6 @@ Environment variables:
 - `ETCD_ENDPOINTS` - etcd connection string (default: `etcd.datastore.svc.cluster.local:2379`)
 - `PROMETHEUS_BASE_URL` - Prometheus API URL
 - `SUSTAINABILITY_SIGNALS_ADDR` - Sustainability signals gRPC address
-- `DEFAULT_LOCATION` - Default location for carbon intensity
-- `DEFAULT_ZONE` - Default zone for thermal data
 
 ### Cost Function Weights
 - `WEIGHT_ENERGY` - Energy cost weight (default: 1.0)
@@ -128,10 +126,10 @@ grpcurl -plaintext \
   decisionengine.DecisionEngine/GetOptimalNode
 ```
 
-Or use the provided test script:
+Or use the provided test client:
 
 ```bash
-./test_grpc.sh
+python test_client.py --help
 ```
 
 ### Resource Request Formats
