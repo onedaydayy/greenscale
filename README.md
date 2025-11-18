@@ -317,13 +317,13 @@ cd CSC3104_Group11
 **Option A: Automated Deployment (Recommended)**
 
 ```bash
-# Terminal 1: Start vmEngine
-cd pkg/vmengine
-dotnet run
+# Terminal 1: Start vmEngine from the root dir
+./run-vmengine.sh
 
 # Terminal 2: Deploy everything
 cd setup
-./deploy-all.sh --customer-vms 2
+# specify you want the docker images rebuilt
+./deploy-all.sh --rebuild --customer-vms 2
 ```
 
 **What this does:**
@@ -370,8 +370,9 @@ kubectl --kubeconfig k3s-kubeconfig.yaml -n monitoring \
 
 **Control Panel:**
 ```bash
-kubectl --kubeconfig k3s-kubeconfig.yaml -n greenscale \
-  port-forward svc/control-panel 8200:8200
+cd pkg/control_panel
+./setup.sh # automatically creates venv and compiles protobufs
+./run.sh
 # Open http://localhost:8200
 ```
 
