@@ -127,11 +127,52 @@ Keywords: `migrat`, `consolidat`, `evacuate`, `power-off`, `power-on`
 - `PORT`: HTTP port (default: 8200)
 - `WORKLOAD_SIMULATOR_URL`: Workload simulator endpoint (default: `http://workload-simulator.default.svc.cluster.local:8100`)
 
-## Local Development
+## Quick Start (Standalone Mode)
+
+The control panel is designed to run on your **host machine** (outside the cluster) for easy development and demos.
+
+### First-time Setup
+
+Run the setup script to prepare your environment:
 
 ```bash
+./setup.sh
+```
+
+This will:
+- ✅ Create Python virtual environment
+- ✅ Compile gRPC proto files (for consolidation engine communication)
+- ✅ Install all Python dependencies
+
+### Running the Control Panel
+
+```bash
+./run.sh
+```
+
+This will:
+- Start port-forwards for workload-simulator and consolidation-engine
+- Launch the control panel web server
+- Open dashboard at http://localhost:8200
+
+Press `Ctrl+C` to stop.
+
+## Local Development
+
+For manual setup (without `setup.sh`):
+
+```bash
+# Create virtual environment
+python3 -m venv venv
+source venv/bin/activate
+
 # Install dependencies
 pip install -r requirements.txt
+
+# Compile proto files
+cd ../consolidation_engine
+python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. consolidation_engine.proto
+cd ../control_panel
 
 # Run service (requires kubeconfig access to k8s cluster)
 export KUBECONFIG=../../k3s-kubeconfig.yaml
