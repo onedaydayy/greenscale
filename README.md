@@ -9,27 +9,27 @@
 
 ---
 
-## 📋 Table of Contents
+## Table of Contents
 
-- [Project Overview](#-project-overview)
-- [Key Features](#-key-features)
-- [System Architecture](#-system-architecture)
-- [Quick Start](#-quick-start)
-- [Usage Examples](#-usage-examples)
-- [Documentation](#-documentation)
-- [Contributing](#-contributing)
-- [License](#-license)
+- [Project Overview](#project-overview)
+- [Key Features](#key-features)
+- [System Architecture](#system-architecture)
+- [Quick Start](#quick-start)
+- [Usage Examples](#usage-examples)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
-## 🎯 Project Overview
+## Project Overview
 
 **GreenScale** is an intelligent, energy-aware scheduling system designed for on-premise Kubernetes clusters. It optimizes pod placement and workload consolidation based on multiple sustainability signals:
 
-- ⚡ **Real-time power consumption** from node metrics
-- 🌡️ **Thermal efficiency** from datacenter HVAC zones
-- 🌍 **Carbon intensity** from grid composition data
-- 🤖 **ML-powered predictions** for proactive scaling
+- **Real-time power consumption** from node metrics
+- **Thermal efficiency** from datacenter HVAC zones
+- **Carbon intensity** from grid composition data
+- **ML-powered predictions** for proactive scaling
 
 ### Problem Statement
 
@@ -69,39 +69,39 @@ GreenScale extends Kubernetes with a **multi-layer decision framework**:
 
 ---
 
-## ✨ Key Features
+## Key Features
 
 ### Core Engine Capabilities
 
-#### 1️⃣ Energy-Aware Pod Placement (Decision Engine)
+#### 1. Energy-Aware Pod Placement (Decision Engine)
 - Multi-factor cost function weighing energy, thermal, and carbon metrics
 - Real-time hardware power models (TDP-based calculations)
 - Configurable weights to prioritize different sustainability goals
 - Wake-up penalty to discourage powering idle nodes
 - gRPC API for scheduler integration
 
-#### 2️⃣ Intelligent Workload Consolidation (Consolidation Engine)
+#### 2. Intelligent Workload Consolidation (Consolidation Engine)
 - Automated pod migration from underutilized nodes (<30% CPU by default)
 - Graceful power-down of idle nodes
 - ML-guided consolidation to avoid thrashing
 - Real-time energy savings tracking (kWh and USD)
 - Placement cooldown to prevent conflicts (5-min default)
 
-#### 3️⃣ Predictive Scaling (Predictive Scaling Engine)
+#### 3. Predictive Scaling (Predictive Scaling Engine)
 - Hybrid ML model (LSTM + XGBoost) for 5-15 minute forecasts
 - Prevents reactive scaling through proactive decisions
 - Time-series feature engineering with lag features
 - Automatic model retraining with 7+ days of data
 - Confidence scoring for scaling recommendations
 
-#### 4️⃣ Real-Time Power Monitoring (Power Monitor)
+#### 4. Real-Time Power Monitoring (Power Monitor)
 - Linear power model: `P = P_idle + (P_max - P_idle) × CPU_utilization`
 - Integration with Prometheus node_exporter
 - Per-node and cluster-wide power metrics
 - Carbon emissions calculation (gCO₂)
 - Cumulative energy tracking (kWh)
 
-#### 5️⃣ Sustainability Signals (Sustainability Signals Service)
+#### 5. Sustainability Signals (Sustainability Signals Service)
 - WattTime MOER API integration for real-time carbon intensity
 - HVAC zone thermal simulation (4 datacenter zones)
 - Intelligent caching (10-min TTL for carbon, 24h for regions)
@@ -110,42 +110,42 @@ GreenScale extends Kubernetes with a **multi-layer decision framework**:
 
 ### Supporting Service Capabilities
 
-#### 6️⃣ Node Lifecycle Management (Power Management Service)
+#### 6. Node Lifecycle Management (Power Management Service)
 - REST API for node registration and power control
 - Integration with vmEngine for VM lifecycle operations
 - Periodic VM state synchronization (30s default interval)
 - etcd-backed persistent node metadata and state
 - Prometheus metrics for node power state
 
-#### 7️⃣ HVAC Simulation (BMS Data Feeder)
+#### 7. HVAC Simulation (BMS Data Feeder)
 - Realistic thermal data generation for 4 HVAC zones
 - Time-of-day temperature variations
 - Humidity and energy consumption tracking
 - Automatic etcd updates (30s interval)
 - Prometheus metrics for zone conditions
 
-#### 8️⃣ Load Testing (Workload Simulator)
+#### 8. Load Testing (Workload Simulator)
 - REST API for stress test generation
 - Configurable CPU/memory intensity (low/medium/high)
 - Kubernetes Job-based workload deployment
 - Duration and replica count control
 - Integration with Control Panel
 
-#### 9️⃣ Monitoring Dashboard (Control Panel)
+#### 9. Monitoring Dashboard (Control Panel)
 - Web-based cluster introspection interface
 - Real-time pod and node status visualization
 - Decision and consolidation event logs
 - Integrated workload simulator controls
 - Health checks for all GreenScale services
 
-#### 🔟 VM Management (vmEngine)
+#### 10. VM Management (vmEngine)
 - gRPC API for Multipass VM operations
 - Provision, start, stop, delete VM lifecycle
 - C#/.NET implementation for Windows/Linux/macOS
 - VM info queries and command execution
 - Host networking for external access
 
-#### 1️⃣1️⃣ Kubernetes Integration (GreenScale Controller)
+#### 11. Kubernetes Integration (GreenScale Controller)
 - Custom Kubernetes operator (kopf-based) for pod scheduling
 - Watches pod creation events and schedules to optimal nodes
 - Automatic integration with Decision Engine (gRPC)
@@ -156,14 +156,14 @@ GreenScale extends Kubernetes with a **multi-layer decision framework**:
 
 ### Cross-Cutting Features
 
-#### 📈 Full Observability
+#### Full Observability
 - Prometheus metrics from all 11 services
 - Pre-built Grafana dashboards with 20+ panels
 - Service health checks (gRPC + HTTP)
 - Structured JSON logging with correlation IDs
 - Distributed tracing support
 
-#### 🔒 Security & Reliability
+#### Security & Reliability
 - etcd-backed persistent state
 - Graceful degradation on service failures
 - Automatic retry logic with exponential backoff
@@ -172,18 +172,18 @@ GreenScale extends Kubernetes with a **multi-layer decision framework**:
 
 ### Automation Features
 
-#### 🚀 One-Command Deployment
+#### One-Command Deployment
 ```bash
 ./setup/deploy-all.sh --customer-vms 2
 ```
 Provisions VMs, sets up k3s cluster, deploys all services, and configures monitoring in ~5-7 minutes.
 
-#### 🔄 VM State Synchronization
+#### VM State Synchronization
 - Automatic sync between vmEngine and etcd (30s default interval)
 - Auto-detection of manually started/stopped VMs
 - Graceful state conflict resolution
 
-#### 🎛️ Control Panel
+#### Control Panel
 - Web-based dashboard for cluster introspection
 - Real-time pod and node status
 - Decision and consolidation event logs
@@ -191,7 +191,7 @@ Provisions VMs, sets up k3s cluster, deploys all services, and configures monito
 
 ---
 
-## 🏗️ System Architecture
+## System Architecture
 
 ### High-Level Overview
 
@@ -250,7 +250,7 @@ Provisions VMs, sets up k3s cluster, deploys all services, and configures monito
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
 
@@ -378,7 +378,7 @@ cd pkg/control_panel
 
 ---
 
-## 💡 Usage Examples
+## Usage Examples
 
 ### Example 1: Energy-Aware Pod Placement
 
@@ -455,7 +455,7 @@ grpcurl -plaintext -d '{}' \
 
 ---
 
-## 📚 Documentation
+## Documentation
 
 ### General Documentation
 
@@ -519,7 +519,7 @@ CSC3104_Group11/
 
 ---
 
-## 🔧 Configuration
+## Configuration
 
 ### Quick Configuration
 
@@ -548,7 +548,7 @@ PLACEMENT_COOLDOWN_SECONDS: "300"          # Avoid consolidating recently placed
 
 ---
 
-## 🧪 Testing
+## Testing
 
 ### Smoke Test
 
@@ -584,7 +584,7 @@ kubectl -n greenscale logs deployment/consolidation-engine | grep "Energy saved"
 
 ---
 
-## 🚢 Deployment
+## 🚀 Deployment
 
 ### Production Considerations
 
@@ -598,7 +598,7 @@ kubectl -n greenscale logs deployment/consolidation-engine | grep "Energy saved"
 
 ---
 
-## 🔧 Troubleshooting
+## Troubleshooting
 
 ### Common Issues
 
@@ -634,7 +634,7 @@ kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 909
 
 ---
 
-## 🤝 Contributing
+## Contributing
 
 We welcome contributions! Please follow these steps:
 
@@ -653,13 +653,13 @@ We welcome contributions! Please follow these steps:
 
 ---
 
-## 📄 License
+## License
 
 This project is licensed under the [MIT License](LICENSE).
 
 ---
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
 - **WattTime** for providing carbon intensity API
 - **Canonical** for Multipass VM management
@@ -669,7 +669,7 @@ This project is licensed under the [MIT License](LICENSE).
 
 ---
 
-## 📞 Support & Resources
+## Support & Resources
 
 - **Documentation:** [SERVICE_DOCUMENTATION.md](SERVICE_DOCUMENTATION.md)
 - **Issues:** [GitHub Issues](https://github.com/your-org/greenscale/issues)
@@ -680,7 +680,7 @@ This project is licensed under the [MIT License](LICENSE).
 
 ---
 
-## 📊 Project Status
+## Project Status
 
 **Current Version:** 1.0.0
 **Status:** Production-ready for on-premise deployments
@@ -697,7 +697,7 @@ This project is licensed under the [MIT License](LICENSE).
 
 ---
 
-**Built with ❤️ for a more sustainable future in cloud computing**
+**Built for a more sustainable future in cloud computing**
 
 ---
 
