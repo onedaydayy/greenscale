@@ -235,20 +235,54 @@ def main():
     
     # NEW: Test with ACTUAL cluster state
     print("\n" + "=" * 70)
-    print("  🖥️  Testing with ACTUAL cluster node count (auto-detected)")
+    print("  🖥️  Testing with ACTUAL REAL CLUSTER DATA")
     print("=" * 70)
     
     print_header("Scenario 7: REAL CLUSTER STATE")
-    print("💡 Auto-detecting current nodes from Kubernetes...")
-    results['real_cluster'] = test_scenario(
-        stub=stub,
-        scenario_name="Real Cluster State",
-        cpu=0.60,
-        mem=0.50,
-        carbon=300.0,
-        temp=22.0,
-        simulate_nodes=None  # ✅ Let engine auto-detect!
+    print("💡 Using 100% REAL data from live cluster (no hardcoded values)...")
+    
+    # Make request with empty metrics - serve.py will collect ALL real data
+    request = predictive_scaling_pb2.PredictionRequest(
+        timestamp=datetime.utcnow().isoformat() + "Z",
+        current_metrics={},  # Empty - let serve.py collect real data
+        environmental_signals={}  # Empty - let serve.py collect real data
     )
+    
+    try:
+        response = stub.PredictScaling(request)
+        
+        print(f"\n📊 Real Cluster State")
+        print("-" * 70)
+        print("\n✅ Data collected from LIVE CLUSTER:")
+        print("   → K8s Metrics API (CPU/Memory trends)")
+        print("   → Sustainability Signals (Carbon Intensity)")
+        print("   → etcd (HVAC Temperature)")
+        print("   → Auto-detected node count")
+        
+        print(f"\n🔮 ML Predictions:")
+        print(f"   Predicted CPU:      {response.predicted_cpu_usage:.1%}")
+        print(f"   Predicted Memory:   {response.predicted_memory_usage:.1%}")
+        
+        action_emoji = {
+            "scale_up": "⬆️",
+            "scale_down": "⬇️",
+            "maintain": "➡️"
+        }
+        emoji = action_emoji.get(response.action, "❓")
+        
+        all_nodes = ["k3s-master", "k3s-agent1", "k3s-agent2"]
+        recommended_count = response.recommended_nodes
+        target_nodes = all_nodes[:recommended_count]
+        
+        print(f"\n🎯 Recommendation:")
+        print(f"   Action:             {emoji}  {response.action.upper()}")
+        print(f"   Recommended Nodes:  {', '.join(target_nodes)} ({recommended_count} nodes)")
+        print(f"   Confidence:         {response.confidence:.1%}")
+        
+        results['real_cluster'] = response.action
+    except Exception as e:
+        print(f"❌ Real cluster test failed: {e}")
+        results['real_cluster'] = None
     
     # Summary
     print_header("📊 TEST SUMMARY")

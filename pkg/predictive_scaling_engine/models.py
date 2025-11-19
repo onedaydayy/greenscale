@@ -151,7 +151,11 @@ class HybridPredictiveModel:
         self.accuracy_metrics = metrics
         
         logger.info(f"CPU R² Score: {metrics['cpu_r2']:.3f}")
+        logger.info(f"CPU MAE: {metrics['cpu_mae']:.4f}")
+        logger.info(f"CPU RMSE: {metrics['cpu_rmse']:.4f}")
         logger.info(f"Memory R² Score: {metrics['mem_r2']:.3f}")
+        logger.info(f"Memory MAE: {metrics['mem_mae']:.4f}")
+        logger.info(f"Memory RMSE: {metrics['mem_rmse']:.4f}")
         logger.info(f"Overall R² Score: {metrics['overall_r2']:.3f}")
         
         return metrics

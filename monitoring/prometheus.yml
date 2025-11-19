@@ -3,14 +3,10 @@ global:
   evaluation_interval: 10s
 
 scrape_configs:
-  # Node / system metrics exporter (if deployed in the cluster)
-  - job_name: 'greenscale-exporter'
-    static_configs:
-      - targets:
-          - 'greenscale-exporter.greenscale.svc.cluster.local:9100'
-        labels:
-          environment: 'production'
-          cluster: 'k3s'
+  # REMOVED: greenscale-exporter (legacy mock data)
+  # All node metrics now come from power-management-service
+  # HVAC metrics come from bms-data-feeder
+  # Carbon/energy metrics come from sustainability-signals
 
   # Consolidation Engine metrics
   - job_name: 'consolidation-engine'

@@ -8,7 +8,7 @@ from kubernetes import client, config
 import grpc
 import etcd3
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
 PROMETHEUS_URL = os.getenv("PROMETHEUS_BASE_URL", "http://localhost:9090")
@@ -20,20 +20,33 @@ class PrometheusDataCollector:
     def query_range(self, query, start, end, step='1m'):
         """Execute Prometheus range query"""
         try:
-            response = requests.get(
-                f"{self.base_url}/api/v1/query_range",
-                params={
-                    'query': query,
-                    'start': start,
-                    'end': end,
-                    'step': step
-                },
-                timeout=10
-            )
-            response.raise_for_status()
-            return response.json()
+            url = f"{self.base_url}/api/v1/query_range"
+            params = {
+                'query': query,
+                'start': start,
+                'end': end,
+                'step': step
+            }
+            logger.debug(f"Prometheus query: {query}")
+            logger.debug(f"Time range: {start} to {end}")
+            
+            response = requests.get(url, params=params, timeout=10)
+            
+            logger.debug(f"Response status: {response.status_code}")
+            if response.status_code != 200:
+                logger.error(f"Prometheus returned status {response.status_code}: {response.text}")
+                return None
+                
+            result = response.json()
+            if result.get('status') != 'success':
+                logger.error(f"Prometheus query failed: {result}")
+                return None
+                
+            return result
         except Exception as e:
             logger.error(f"Prometheus query failed: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
             return None
     
     def collect_cpu_metrics(self, start, end, step='1m'):
@@ -63,13 +76,20 @@ class PrometheusDataCollector:
     def _parse_metric_data(self, response, metric_name):
         """Parse Prometheus response into dataframe"""
         if not response or response.get('status') != 'success':
+            logger.warning(f"Invalid response for {metric_name}: {response}")
             return pd.DataFrame()
         
         results = response['data']['result']
+        logger.debug(f"Prometheus returned {len(results)} result series for {metric_name}")
+        
         if not results:
+            logger.warning(f"No results in Prometheus response for {metric_name}")
+            logger.debug(f"Full response: {response}")
             return pd.DataFrame()
         
         values = results[0]['values']
+        logger.debug(f"Got {len(values)} values for {metric_name}")
+        
         df = pd.DataFrame(values, columns=['timestamp', metric_name])
         df['timestamp'] = pd.to_datetime(df['timestamp'], unit='s')
         df[metric_name] = pd.to_numeric(df[metric_name], errors='coerce')
@@ -79,11 +99,9 @@ class PrometheusDataCollector:
         """Collect last N minutes of data for real-time analysis"""
         logger.info(f"Collecting last {window_minutes} minutes of data...")
         
-        end_time = datetime.utcnow()
-        start_time = end_time - timedelta(minutes=window_minutes)
-        
-        start_ts = int(start_time.timestamp())
-        end_ts = int(end_time.timestamp())
+        import time
+        end_ts = int(time.time())
+        start_ts = end_ts - (window_minutes * 60)
         
         cpu_df = self.collect_cpu_metrics(start_ts, end_ts, step='1m')
         mem_df = self.collect_memory_metrics(start_ts, end_ts, step='1m')
@@ -116,11 +134,9 @@ class PrometheusDataCollector:
         """Collect all metrics for training"""
         logger.info(f"Collecting {lookback_days} days of training data...")
         
-        end_time = datetime.utcnow()
-        start_time = end_time - timedelta(days=lookback_days)
-        
-        start_ts = int(start_time.timestamp())
-        end_ts = int(end_time.timestamp())
+        import time
+        end_ts = int(time.time())
+        start_ts = end_ts - (lookback_days * 24 * 60 * 60)
         
         # Collect all metrics
         cpu_df = self.collect_cpu_metrics(start_ts, end_ts)

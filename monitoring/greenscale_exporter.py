@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 """
-GreenScale Prometheus Exporter
-Exposes HVAC zones and Power Management nodes metrics for Grafana
+GreenScale Prometheus Exporter - DEPRECATED / LEGACY CODE
+
+⚠️ THIS SERVICE IS NO LONGER USED ⚠️
+
+All functionality has been replaced by production services:
+- Node metrics (power state, consumption, CPU, memory) → power_management_service
+- HVAC thermal data → bms_data_feeder  
+- Carbon intensity & total energy → sustainability_signals
+
+This file is kept for reference only. The metrics it exposes are duplicate/mock data.
+Do not deploy or scrape this service in production.
+
+HISTORICAL PURPOSE: Mock exporter for early development/demos
 """
 
 import time
