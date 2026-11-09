@@ -127,6 +127,13 @@ kubectl --kubeconfig k3s-kubeconfig.yaml -n greenscale get pods -o wide
 
 If you push to GHCR, confirm that each `Deployment` references the `ghcr.io/...:dev` image path before applying.
 
+**Optional: live carbon data.** The sustainability-signals service uses fallback carbon values unless WattTime credentials are provided. They are never stored in the repository; create them on the cluster instead:
+
+```bash
+kubectl --kubeconfig k3s-kubeconfig.yaml -n greenscale create secret generic sustainability-signals-secrets --from-literal=watttime-username=<user> --from-literal=watttime-password=<password>
+kubectl --kubeconfig k3s-kubeconfig.yaml -n greenscale rollout restart deployment/sustainability-signals
+```
+
 ### 7. Validate the deployment
 
 - Follow controller logs:
