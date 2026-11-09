@@ -100,16 +100,10 @@ spec:
       port: 9000
       targetPort: 9000
 ---
-apiVersion: v1
-kind: Secret
-metadata:
-  name: sustainability-signals-secrets
-  namespace: greenscale
-type: Opaque
-stringData:
-  watttime-username: "random"
-  watttime-password: "dau6RHOG7skep!"
----
+# WattTime credentials are NOT stored in this file. To enable live carbon data,
+# create the secret directly on the cluster (see docs/SETUP.md):
+#   kubectl -n greenscale create secret generic sustainability-signals-secrets --from-literal=watttime-username=<user> --from-literal=watttime-password=<password>
+# Without it, sustainability-signals starts normally and uses fallback carbon values.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -139,11 +133,13 @@ spec:
                 secretKeyRef:
                   name: sustainability-signals-secrets
                   key: watttime-username
+                  optional: true
             - name: WATTTIME_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: sustainability-signals-secrets
                   key: watttime-password
+                  optional: true
             - name: CARBON_CACHE_TTL_SECONDS
               value: "600"
             - name: WATTTIME_REGION_CACHE_TTL
